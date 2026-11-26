@@ -170,7 +170,7 @@ class SSL_GeminiAPIKeyConfig(IO.ComfyNode):
             category="API/Gemini",
             inputs=[
                 IO.String.Input("api_key", multiline=False, default=""),
-                IO.Combo.Input("api_version", options=["v1", "v1alpha", "v1beta", "v1beta1", "v2beta"], default="v1alpha", tooltip="Select API version to use. v1alpha, v1beta and v2beta are Gemini API specific while v1beta1 is Vertex AI specific. Both can use v1"),
+                IO.Combo.Input("api_version", options=["auto", "v1beta", "v1alpha", "v1beta1", "v1", "v2beta"], default="auto", tooltip="Select API version to use. 'auto' selects v1beta1 for Vertex AI and v1beta for Google AI Studio."),
                 IO.Boolean.Input("use_vertexai_env", default=False, tooltip="Uses Gemini Enterprise Agent Platform (formerly Vertex AI) with GOOGLE_GENAI_USE_ENTERPRISE or the legacy GOOGLE_GENAI_USE_VERTEXAI environment variable."),
                 IO.Boolean.Input("vertexai_express", default=False),
                 IO.String.Input("vertexai_project", optional=True),
@@ -269,8 +269,8 @@ class SSL_GeminiAudioConfig(IO.ComfyNode):
                     template=audio_template,
                     optional=True,
                     tooltip=(
-                        "Ordered Gemini audio parts growing from audio_1 through audio_100. Batched audio items "
-                        "are sent consecutively before the next socket."
+                        "Ordered Gemini audio parts growing from audio_1 through audio_100. Sockets with lists or "
+                        "batched audio tensors are executed sequentially across batch turns."
                     ),
                 ),
             ],
@@ -338,13 +338,13 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
 
     # Define model lists centrally to ensure consistency between cache logic and execution logic
     THINKING_MODELS = [
-        "gemini-1.5-pro-002", "gemini-2.0-flash-thinking-exp", "gemini-2.0-flash-thinking-exp-01-21", "gemini-2.0-flash-thinking-exp-1219",
-        "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-preview-04-17", "gemini-2.5-pro-exp-03-25",
-        "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW, "gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"
+        "gemini-2.0-flash-thinking-exp", "gemini-2.0-flash-thinking-exp-01-21", "gemini-2.0-flash-thinking-exp-1219",
+        "gemini-2.5-pro", "gemini-2.5-flash",
+        "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
     ]
     GEN3_THINKING_MODELS = [
-    "gemini-pro-latest", "gemini-flash-latest", "gemini-3.1-pro-preview",
-    "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
+        "gemini-3.1-pro-preview",
+        "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
     ]
     IMAGE_MODELS = [
         "gemini-2.5-flash-image",
@@ -358,7 +358,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
     }
     MEDIA_RES_MODELS = [
         "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.1-pro-preview",
-        "gemini-3.5-flash", GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, "gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"
+        "gemini-3.5-flash", GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN
     ]
 
     @classmethod
@@ -378,7 +378,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 cls.GemConfig.Input("config"),
                 IO.String.Input("prompt", multiline=True),
                 IO.String.Input("system_instruction", default="You are a helpful AI assistant.", multiline=True),
-                IO.Combo.Input("model", options=["gemini-1.5-pro-002", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash-preview-04-17", "gemini-2.5-pro-exp-03-25", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", cls.GEMINI_3_7_FLASH, cls.GEMINI_3_8_FLASH, cls.GEMINI_4_ARGON, cls.GEMINI_4_ARGON_CYBER_PERMISSIVE, cls.GEMINI_4_CARBON, cls.GEMINI_4_CARBON_CYBER_PERMISSIVE, cls.GEMINI_4_HYDROGEN, "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"], default="gemini-2.5-flash"),
+                IO.Combo.Input("model", options=["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", cls.GEMINI_3_7_FLASH, cls.GEMINI_3_8_FLASH, cls.GEMINI_4_ARGON, cls.GEMINI_4_ARGON_CYBER_PERMISSIVE, cls.GEMINI_4_CARBON, cls.GEMINI_4_CARBON_CYBER_PERMISSIVE, cls.GEMINI_4_HYDROGEN, "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"], default="gemini-2.5-flash"),
                 IO.Float.Input("temperature", default=1.0, min=0.0, max=1.0, step=0.01),
                 IO.Float.Input("top_p", default=0.95, min=0.0, max=1.0, step=0.01),
                 IO.Int.Input("top_k", default=40, min=1, max=100, step=1),
@@ -1012,6 +1012,20 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         return True
 
     @staticmethod
+    def _normalize_api_version(api_version: str | None, is_vertex: bool) -> str:
+        ver = str(api_version or "").strip().lower()
+        if is_vertex:
+            if ver in ("auto", "v1beta", "v1alpha", "v2beta", ""):
+                print(f"[INFO] Vertex AI target detected: normalizing api_version '{api_version}' -> 'v1beta1'")
+                return "v1beta1"
+            return ver
+        else:
+            if ver in ("auto", "v1beta1", ""):
+                print(f"[INFO] Google AI Studio target detected: normalizing api_version '{api_version}' -> 'v1beta'")
+                return "v1beta"
+            return ver
+
+    @staticmethod
     def _build_http_options(api_version: str, proxy_url: str | None):
         client_args = {"proxy": proxy_url} if proxy_url else None
         return types.HttpOptions(api_version=api_version, client_args=client_args)
@@ -1351,7 +1365,9 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             try:
                 vertexai_express = config.get("vertexai_express", False)
                 use_vertexai_env = config.get("use_vertexai_env", False)
-                api_version = config.get("api_version")
+                is_vertex = bool(use_vertexai_env or vertexai_express)
+                raw_api_version = config.get("api_version")
+                api_version = cls._normalize_api_version(raw_api_version, is_vertex)
                 project = config.get("vertexai_project")
                 location = config.get("vertexai_location")
                 credentials_path = config.get("google_application_credentials")
@@ -1914,9 +1930,24 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                     flat.append(int(item))
             return flat
 
+        def _get_audio_inputs_len(audio_arg):
+            if not isinstance(audio_arg, dict):
+                return 0
+            ainputs = audio_arg.get("audio_inputs")
+            if not isinstance(ainputs, dict):
+                return 0
+            return max((len(v) for v in ainputs.values() if _is_list_arg(v)), default=0)
+
         is_prompt_list = _is_list_arg(prompt)
         is_video_list = _is_list_arg(video)
         is_audio_list = _is_list_arg(audio)
+        audio_list = audio if is_audio_list else [audio]
+        max_audio_inputs_len = (
+            max((_get_audio_inputs_len(a) for a in audio_list), default=0)
+            if is_audio_list
+            else _get_audio_inputs_len(audio)
+        )
+        has_audio_inputs_list = max_audio_inputs_len > 1
         extracted_seeds = _extract_seed_list(seed)
         is_seed_list = extracted_seeds is not None
         is_config_list = _is_list_arg(config)
@@ -1927,7 +1958,15 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         )
         is_image_list = max_image_list_len > 0
 
-        is_batch = is_prompt_list or is_video_list or is_audio_list or is_seed_list or is_config_list or is_image_list
+        is_batch = (
+            is_prompt_list
+            or is_video_list
+            or is_audio_list
+            or is_seed_list
+            or is_config_list
+            or is_image_list
+            or has_audio_inputs_list
+        )
 
         if not is_batch:
             return cls._execute_single(
@@ -1944,7 +1983,6 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
 
         prompt_list = prompt if is_prompt_list else [prompt]
         video_list = video if is_video_list else [video]
-        audio_list = audio if is_audio_list else [audio]
         seed_list = extracted_seeds if is_seed_list else [seed]
         config_list = config if is_config_list else [config]
 
@@ -1952,6 +1990,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             len(prompt_list) if is_prompt_list else 1,
             len(video_list) if is_video_list else 1,
             len(audio_list) if is_audio_list else 1,
+            max_audio_inputs_len if has_audio_inputs_list else 1,
             len(seed_list) if is_seed_list else 1,
             len(config_list) if is_config_list else 1,
             max_image_list_len if is_image_list else 1,
@@ -1997,6 +2036,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             (is_prompt_list and len(prompt_list) > 1)
             or (is_video_list and len(video_list) > 1)
             or (is_audio_list and len(audio_list) > 1)
+            or (has_audio_inputs_list and max_audio_inputs_len > 1)
             or (max_image_list_len > 1)
         )
 
@@ -2004,6 +2044,16 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             p = prompt_list[min(idx, len(prompt_list) - 1)] if prompt_list else ""
             v = video_list[min(idx, len(video_list) - 1)] if video_list else None
             a = audio_list[min(idx, len(audio_list) - 1)] if audio_list else None
+            if has_audio_inputs_list and isinstance(a, dict) and isinstance(a.get("audio_inputs"), dict):
+                item_audio_inputs = {}
+                for k, val in a["audio_inputs"].items():
+                    if _is_list_arg(val) and val:
+                        item_audio_inputs[k] = val[min(idx, len(val) - 1)]
+                    else:
+                        item_audio_inputs[k] = val
+                item_audio = dict(a)
+                item_audio["audio_inputs"] = item_audio_inputs
+                a = item_audio
             if isinstance(image_inputs, dict):
                 item_imgs = {}
                 for k, val in image_inputs.items():
@@ -2091,7 +2141,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 precomputed_video = None
 
         precomputed_audio = None
-        if len(audio_list) == 1 and audio_list[0] is not None:
+        if len(audio_list) == 1 and max_audio_inputs_len <= 1 and audio_list[0] is not None:
             try:
                 a_items, a_ts = cls._serialize_audio(audio_list[0])
                 a_hashes = tuple(hashlib.sha256(b).hexdigest() for b, _ in a_items)

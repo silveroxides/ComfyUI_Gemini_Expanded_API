@@ -127,6 +127,7 @@ def _execute_kwargs(config=None, **overrides):
         "image_size": "None",
         "store": "new",
         "previous_interaction_id": "",
+        "engine": "interactions",
         "video": None,
         "image_inputs": None,
         "response_schema": None,
@@ -152,15 +153,20 @@ def test_interactions_define_schema():
     input_names = [i.id for i in schema.inputs]
     assert "store" in input_names
     assert "previous_interaction_id" in input_names
+    assert "engine" in input_names
     assert "response_schema" in input_names
     assert "image_inputs" in input_names
+
+    engine_input = next(i for i in schema.inputs if i.id == "engine")
+    assert engine_input.options == ["interactions", "generate_content"]
+    assert engine_input.default == "interactions"
 
     model_input = next(i for i in schema.inputs if i.id == "model")
     assert "gemini-4-argon" in model_input.options
     assert "gemini-4-argon-cyber-permissive" in model_input.options
 
     store_input = next(i for i in schema.inputs if i.id == "store")
-    assert store_input.options == ["new", "previous", "manual", "disabled"]
+    assert store_input.options == ["new", "previous", "manual", "custom", "disabled"]
     assert store_input.default == "new"
 
     output_names = [o.id for o in schema.outputs]
@@ -907,6 +913,7 @@ def _make_audio(duration_sec=0.1, sample_rate=16000, channels=2, batch=1, freq=4
 
 def test_interactions_schema_places_audio_before_response_schema_and_image_autogrow_last():
     schema = interactions_nodes.SSL_GeminiInteractionsTextPrompt.define_schema()
+    assert schema.inputs[-5].id == "engine"
     assert schema.inputs[-4].id == "video"
     assert schema.inputs[-3].id == "audio"
     assert schema.inputs[-3].optional is True
@@ -978,6 +985,191 @@ def test_interactions_audio_fingerprint_and_image_model_forwarding(mock_interact
         **_execute_kwargs(model="gemini-3.1-flash-image", include_images=True, audio=audio_a)
     )
     assert forwarded[0]["audio"] == audio_a
+
+
+def test_interactions_engine_generate_content_rerouting(mock_interactions_client, monkeypatch):
+    forwarded = []
+    fake_img = torch.zeros((1, 8, 8, 3), dtype=torch.float32)
+
+    def fake_generate(**kwargs):
+        forwarded.append(kwargs)
+        p = kwargs.get("prompt")
+        if isinstance(p, list):
+            return interactions_nodes.IO.NodeOutput(
+                [f"resp: {x}" for x in p],
+                [fake_img] * len(p),
+                [123] * len(p),
+                ["{}"] * len(p),
+                ["thought"] * len(p),
+            )
+        return interactions_nodes.IO.NodeOutput("single resp", fake_img, 123, "{}", "thought")
+
+    monkeypatch.setattr(interactions_nodes.SSL_GeminiTextPrompt, "execute", fake_generate)
+
+    # 1. Single execution with engine="generate_content"
+    args_single = _execute_kwargs(
+        prompt="caption me",
+        model="gemini-2.5-flash",
+        engine="generate_content",
+    )
+    output_single = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args_single)
+
+    assert output_single[0] == "single resp"
+    assert output_single[5] == ""  # interaction_id is empty string for GenerateContent
+    assert len(forwarded) == 1
+    assert forwarded[0]["prompt"] == "caption me"
+    assert forwarded[0]["model"] == "gemini-2.5-flash"
+    assert len(mock_interactions_client.calls) == 0  # interactions client bypassed
+
+    # 2. Batch execution with engine="generate_content"
+    args_batch = _execute_kwargs(
+        prompt=["cap1", "cap2", "cap3"],
+        model="gemini-2.5-flash",
+        engine="generate_content",
+    )
+    output_batch = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args_batch)
+
+    assert isinstance(output_batch[0], list)
+    assert output_batch[0] == ["resp: cap1", "resp: cap2", "resp: cap3"]
+    assert output_batch[5] == ["", "", ""]  # interaction_id list aligned with batch
+    assert len(forwarded) == 2
+    assert len(mock_interactions_client.calls) == 0
+
+    # 3. Vertex v1beta api_version adapted to v1beta1 for GenerateContent
+    vertex_cfg = _config(use_vertexai_env=True, api_version="v1beta")
+    args_vertex = _execute_kwargs(
+        config=vertex_cfg,
+        prompt="vertex caption",
+        model="gemini-2.5-flash",
+        engine="generate_content",
+    )
+    interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args_vertex)
+    assert forwarded[2]["config"]["api_version"] == "v1beta1"
+
+
+def test_interactions_audio_list_input_batches_turns_one_clip_per_turn(mock_interactions_client):
+    mock_interactions_client.responses = [
+        {"text": "Turn 1", "id": "int_a1"},
+        {"text": "Turn 2", "id": "int_a2"},
+        {"text": "Turn 3", "id": "int_a3"},
+        {"text": "Turn 4", "id": "int_a4"},
+    ]
+    interactions_nodes.SSL_GeminiInteractionsTextPrompt._cache.clear()
+
+    clips = [
+        _make_audio(freq=220.0),
+        _make_audio(freq=330.0),
+        _make_audio(freq=440.0),
+        _make_audio(freq=550.0),
+    ]
+    audio_cfg = interactions_nodes.SSL_GeminiAudioConfig.execute(
+        format="mp3",
+        audio_inputs={"audio_1": clips},
+    )[0]
+
+    args = _execute_kwargs(audio=audio_cfg)
+    output = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)
+
+    assert isinstance(output[0], list) and len(output[0]) == 4
+    assert output[0] == ["Turn 1", "Turn 2", "Turn 3", "Turn 4"]
+    assert len(mock_interactions_client.calls) == 4
+
+    for call in mock_interactions_client.calls:
+        items = call["input"]
+        audio_items = [it for it in items if it.get("type") == "audio"]
+        assert len(audio_items) == 1
+
+
+def test_custom_store_mode_and_list_chaining(mock_interactions_client):
+    interactions_nodes.GeminiInteractionsStoreManager.clear()
+    interactions_nodes.SSL_GeminiInteractionsTextPrompt._cache.clear()
+
+    # Step 1: First call with named custom session "story_alpha" (not yet in store)
+    mock_interactions_client.responses = [
+        {"text": "Part 1", "id": "srv_id_101"},
+    ]
+    args1 = _execute_kwargs(
+        prompt="Tell story part 1",
+        store="custom",
+        previous_interaction_id="story_alpha",
+    )
+    out1 = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args1)
+    assert out1[0] == "Part 1"
+    assert out1[5] == "srv_id_101"
+    # Call 1 should NOT have previous_interaction_id passed to client because alias was new
+    assert "previous_interaction_id" not in mock_interactions_client.calls[0]
+    # Alias should now be bound in store
+    assert interactions_nodes.GeminiInteractionsStoreManager.get_named_interaction_id("story_alpha") == "srv_id_101"
+
+    # Step 2: Second single call with same alias "story_alpha"
+    mock_interactions_client.responses = [
+        {"text": "Part 2", "id": "srv_id_102"},
+    ]
+    args2 = _execute_kwargs(
+        prompt="Tell story part 2",
+        store="custom",
+        previous_interaction_id="story_alpha",
+    )
+    out2 = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args2)
+    assert out2[0] == "Part 2"
+    assert out2[5] == "srv_id_102"
+    # Call 2 MUST continue from srv_id_101
+    assert mock_interactions_client.calls[1].get("previous_interaction_id") == "srv_id_101"
+    # Alias updated to latest
+    assert interactions_nodes.GeminiInteractionsStoreManager.get_named_interaction_id("story_alpha") == "srv_id_102"
+
+    # Step 3: Batch list execution with store="custom" and fresh alias "batch_session"
+    mock_interactions_client.responses = [
+        {"text": "Batch turn 0", "id": "batch_id_0"},
+        {"text": "Batch turn 1", "id": "batch_id_1"},
+        {"text": "Batch turn 2", "id": "batch_id_2"},
+    ]
+    args_batch = _execute_kwargs(
+        prompt=["prompt A", "prompt B", "prompt C"],
+        store="custom",
+        previous_interaction_id="batch_session",
+    )
+    out_batch = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args_batch)
+    assert out_batch[0] == ["Batch turn 0", "Batch turn 1", "Batch turn 2"]
+    assert out_batch[5] == ["batch_id_0", "batch_id_1", "batch_id_2"]
+    # Turn 0 had no prev ID
+    assert "previous_interaction_id" not in mock_interactions_client.calls[2]
+    # Turn 1 chained on batch_id_0
+    assert mock_interactions_client.calls[3].get("previous_interaction_id") == "batch_id_0"
+    # Turn 2 chained on batch_id_1
+    assert mock_interactions_client.calls[4].get("previous_interaction_id") == "batch_id_1"
+    # Final alias in store points to batch_id_2
+    assert interactions_nodes.GeminiInteractionsStoreManager.get_named_interaction_id("batch_session") == "batch_id_2"
+
+
+def test_custom_store_mode_expired_alias_eviction(mock_interactions_client):
+    interactions_nodes.GeminiInteractionsStoreManager.clear()
+    interactions_nodes.SSL_GeminiInteractionsTextPrompt._cache.clear()
+
+    # Pre-seed alias with an expired server ID
+    interactions_nodes.GeminiInteractionsStoreManager.set_named_interaction_id(
+        "expired_alias", "stale_server_id", "gemini-2.5-flash"
+    )
+
+    # First call with stale ID fails 404, fallback starts fresh turn
+    mock_interactions_client.responses = [
+        RuntimeError("404: Interaction not found or expired"),
+        {"text": "Recovered fresh text", "id": "new_healthy_server_id"},
+    ]
+    args = _execute_kwargs(
+        prompt="Tell me something after expire",
+        store="custom",
+        previous_interaction_id="expired_alias",
+    )
+    out = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)
+    assert out[0] == "Recovered fresh text"
+    assert out[5] == "new_healthy_server_id"
+
+    # Verify stale ID was evicted and replaced by healthy ID
+    assert interactions_nodes.GeminiInteractionsStoreManager.get_named_interaction_id("expired_alias") == "new_healthy_server_id"
+
+
+
 
 
 

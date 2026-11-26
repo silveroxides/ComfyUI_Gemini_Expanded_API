@@ -2168,3 +2168,39 @@ def test_audio_batch_precomputes_single_audio_config(monkeypatch, structured_cli
     assert out[0] == ["p1", "p2"]
     assert len(serialize_calls) == 1
 
+
+def test_audio_list_input_batches_turns_one_clip_per_turn(structured_client):
+    structured_client.responses = [
+        [("final", "Turn 1")],
+        [("final", "Turn 2")],
+        [("final", "Turn 3")],
+        [("final", "Turn 4")],
+    ]
+    gemini_nodes.SSL_GeminiTextPrompt._cache.clear()
+
+    clips = [
+        _make_audio(freq=220.0),
+        _make_audio(freq=330.0),
+        _make_audio(freq=440.0),
+        _make_audio(freq=550.0),
+    ]
+    audio_cfg = gemini_nodes.SSL_GeminiAudioConfig.execute(
+        format="mp3",
+        audio_inputs={"audio_1": clips},
+    )[0]
+
+    args = _execute_kwargs(_config())
+    args["audio"] = audio_cfg
+    output = gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
+
+    assert isinstance(output[0], list) and len(output[0]) == 4
+    assert output[0] == ["Turn 1", "Turn 2", "Turn 3", "Turn 4"]
+    assert len(structured_client.calls) == 4
+
+    for call in structured_client.calls:
+        parts = call["contents"][0].parts
+        audio_parts = [p for p in parts if getattr(p, "inline_data", None) and p.inline_data.mime_type == "audio/mp3"]
+        assert len(audio_parts) == 1
+
+
+

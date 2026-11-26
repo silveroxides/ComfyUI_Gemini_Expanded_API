@@ -52,15 +52,17 @@ class GeminiInteractionsStoreManager:
     def load(cls) -> dict[str, Any]:
         path = cls.get_path()
         if not os.path.exists(path):
-            return {"last_interaction_id": "", "sessions": []}
+            return {"last_interaction_id": "", "named_sessions": {}, "sessions": []}
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if isinstance(data, dict):
+                    if "named_sessions" not in data or not isinstance(data["named_sessions"], dict):
+                        data["named_sessions"] = {}
                     return data
         except Exception as e:
             print(f"[WARNING] Could not read Gemini interactions store: {e}")
-        return {"last_interaction_id": "", "sessions": []}
+        return {"last_interaction_id": "", "named_sessions": {}, "sessions": []}
 
     @classmethod
     def save(cls, data: dict[str, Any]) -> None:
@@ -77,6 +79,47 @@ class GeminiInteractionsStoreManager:
         with cls._lock:
             data = cls.load()
             return str(data.get("last_interaction_id") or "").strip()
+
+    @classmethod
+    def get_named_interaction_id(cls, alias: str) -> str:
+        if not alias or not str(alias).strip():
+            return ""
+        alias_key = str(alias).strip()
+        with cls._lock:
+            data = cls.load()
+            named = data.get("named_sessions")
+            if isinstance(named, dict):
+                return str(named.get(alias_key) or "").strip()
+        return ""
+
+    @classmethod
+    def set_named_interaction_id(cls, alias: str, interaction_id: str, model: str) -> None:
+        if not alias or not str(alias).strip() or not interaction_id or not str(interaction_id).strip():
+            return
+        alias_key = str(alias).strip()
+        server_id = str(interaction_id).strip()
+        with cls._lock:
+            data = cls.load()
+            named = data.get("named_sessions")
+            if not isinstance(named, dict):
+                named = {}
+            named[alias_key] = server_id
+            data["named_sessions"] = named
+            cls.save(data)
+        cls.record_interaction(server_id, model)
+
+    @classmethod
+    def delete_named_interaction_id(cls, alias: str) -> None:
+        if not alias or not str(alias).strip():
+            return
+        alias_key = str(alias).strip()
+        with cls._lock:
+            data = cls.load()
+            named = data.get("named_sessions")
+            if isinstance(named, dict) and alias_key in named:
+                named.pop(alias_key, None)
+                data["named_sessions"] = named
+                cls.save(data)
 
     @classmethod
     def record_interaction(cls, interaction_id: str, model: str) -> None:
@@ -118,7 +161,7 @@ class GeminiInteractionsStoreManager:
     @classmethod
     def clear(cls) -> None:
         with cls._lock:
-            cls.save({"last_interaction_id": "", "sessions": []})
+            cls.save({"last_interaction_id": "", "named_sessions": {}, "sessions": []})
 
     @classmethod
     def format_session_table(cls, limit: int = 10) -> str:
@@ -217,7 +260,7 @@ class SSL_GeminiInteractionsAPIKeyConfig(IO.ComfyNode):
             category="API/Gemini/Interactions",
             inputs=[
                 IO.String.Input("api_key", multiline=False, default=""),
-                IO.Combo.Input("api_version", options=["v1beta", "v1alpha", "v1beta1"], default="v1beta", tooltip="Select API version to use for Interactions API. Default is v1beta."),
+                IO.Combo.Input("api_version", options=["auto", "v1beta", "v1beta1", "v1alpha"], default="auto", tooltip="Select API version to use for Interactions API. 'auto' selects v1beta1 for Vertex AI and v1beta for Google AI Studio."),
                 IO.Boolean.Input("use_vertexai_env", default=False, tooltip="Uses Gemini Enterprise Agent Platform (formerly Vertex AI) with GOOGLE_GENAI_USE_ENTERPRISE or legacy GOOGLE_GENAI_USE_VERTEXAI environment variable."),
                 IO.Boolean.Input("vertexai_express", default=False, tooltip="Uses Vertex AI Express mode with an API key."),
                 IO.String.Input("vertexai_project", optional=True, tooltip="Google Cloud Project ID."),
@@ -296,12 +339,12 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
     ]
 
     THINKING_MODELS = [
-        "gemini-1.5-pro-002", "gemini-2.0-flash-thinking-exp", "gemini-2.0-flash-thinking-exp-01-21", "gemini-2.0-flash-thinking-exp-1219",
-        "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-preview-04-17", "gemini-2.5-pro-exp-03-25",
-        "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW, "gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"
+        "gemini-2.0-flash-thinking-exp", "gemini-2.0-flash-thinking-exp-01-21", "gemini-2.0-flash-thinking-exp-1219",
+        "gemini-2.5-pro", "gemini-2.5-flash",
+        "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
     ]
     GEN3_THINKING_MODELS = [
-        "gemini-pro-latest", "gemini-flash-latest", "gemini-3.1-pro-preview",
+        "gemini-3.1-pro-preview",
         "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
     ]
     IMAGE_MODELS = [
@@ -316,7 +359,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
     }
     MEDIA_RES_MODELS = [
         "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.1-pro-preview",
-        "gemini-3.5-flash", "gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"
+        "gemini-3.5-flash"
     ]
 
     @classmethod
@@ -336,7 +379,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 cls.GemConfig.Input("config"),
                 IO.String.Input("prompt", multiline=True),
                 IO.String.Input("system_instruction", default="You are a helpful AI assistant.", multiline=True),
-                IO.Combo.Input("model", options=["gemini-1.5-pro-002", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash-preview-04-17", "gemini-2.5-pro-exp-03-25", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", cls.GEMINI_3_7_FLASH, cls.GEMINI_3_8_FLASH, cls.GEMINI_4_ARGON, cls.GEMINI_4_ARGON_CYBER_PERMISSIVE, cls.GEMINI_4_CARBON, cls.GEMINI_4_CARBON_CYBER_PERMISSIVE, cls.GEMINI_4_HYDROGEN, "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"], default="gemini-2.5-flash"),
+                IO.Combo.Input("model", options=["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", cls.GEMINI_3_7_FLASH, cls.GEMINI_3_8_FLASH, cls.GEMINI_4_ARGON, cls.GEMINI_4_ARGON_CYBER_PERMISSIVE, cls.GEMINI_4_CARBON, cls.GEMINI_4_CARBON_CYBER_PERMISSIVE, cls.GEMINI_4_HYDROGEN, "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"], default="gemini-2.5-flash"),
                 IO.Float.Input("temperature", default=1.0, min=0.0, max=1.0, step=0.01, tooltip="Ignored in Interactions API"),
                 IO.Float.Input("top_p", default=0.95, min=0.0, max=1.0, step=0.01, tooltip="Ignored in Interactions API"),
                 IO.Int.Input("top_k", default=40, min=1, max=100, step=1, tooltip="Ignored in Interactions API"),
@@ -358,8 +401,9 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 IO.Int.Input("max_retries", default=3, min=0, max=10, step=1, tooltip="Maximum number of retry attempts when pattern matches. 0 disables retry."),
                 IO.String.Input("timeout_fallback_text", default="", optional=True, multiline=True, tooltip="Text returned when the Gemini request times out. Leave empty to return the standard timeout message."),
                 IO.Combo.Input("image_size", options=["None", "512", "1K", "2K", "4K"], default="None", optional=True, tooltip="Generated image resolution. Gemini 3.1 Flash Lite Image supports only 1K; 512 is supported only by Gemini 3.1 Flash Image."),
-                IO.Combo.Input("store", options=["new", "previous", "manual", "disabled"], default="new", optional=True, tooltip="Session mode: 'new' starts a fresh interaction and stores it; 'previous' continues the last stored interaction; 'manual' continues from previous_interaction_id; 'disabled' does not store or continue."),
-                IO.String.Input("previous_interaction_id", default="", optional=True, multiline=False, tooltip="ID of previous interaction to continue when store is set to 'manual'."),
+                IO.Combo.Input("store", options=["new", "previous", "manual", "custom", "disabled"], default="new", optional=True, tooltip="Session mode: 'new' starts a fresh interaction; 'previous' continues the last stored interaction; 'manual' continues from previous_interaction_id; 'custom' binds a named string to an interaction ID (auto-creates on first use and continues thereafter); 'disabled' does not store or continue."),
+                IO.String.Input("previous_interaction_id", default="", optional=True, multiline=False, tooltip="ID of previous interaction to continue when store is 'manual', or custom session name when store is 'custom'."),
+                IO.Combo.Input("engine", options=["interactions", "generate_content"], default="interactions", optional=True, tooltip="Execution engine: 'interactions' uses Gemini Interactions API (session-aware); 'generate_content' routes to standard GenerateContent API (ideal for large-scale captioning, custom schemas, and batch images)."),
                 cls.GeminiVideoConfig.Input("video", optional=True, tooltip="Optional configured Gemini video input with embedded audio and sampling FPS."),
                 cls.GeminiAudioConfig.Input("audio", optional=True, tooltip="Optional configured Gemini audio inputs."),
                 cls.ResponseSchema.Input("response_schema", display_name="Response format", optional=True,
@@ -627,6 +671,31 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
         "image_dangerous_content",
     ]
 
+    @staticmethod
+    def _normalize_api_version(api_version: str | None, is_vertex: bool) -> str:
+        ver = str(api_version or "").strip().lower()
+        if is_vertex:
+            if ver in ("auto", "v1beta", "v1alpha", "v2beta", ""):
+                print(f"[INFO] Vertex AI target detected: normalizing api_version '{api_version}' -> 'v1beta1'")
+                return "v1beta1"
+            return ver
+        else:
+            if ver in ("auto", "v1beta1", ""):
+                print(f"[INFO] Google AI Studio target detected: normalizing api_version '{api_version}' -> 'v1beta'")
+                return "v1beta"
+            return ver
+
+    @classmethod
+    def _adapt_config_for_generate_content(cls, config: Any) -> Any:
+        if isinstance(config, list):
+            return [cls._adapt_config_for_generate_content(item) for item in config]
+        if isinstance(config, dict):
+            adapted = dict(config)
+            is_vertex = bool(adapted.get("use_vertexai_env", False) or adapted.get("vertexai_express", False))
+            adapted["api_version"] = cls._normalize_api_version(adapted.get("api_version"), is_vertex)
+            return adapted
+        return config
+
     @classmethod
     def _resolve_safety_settings(cls, config: dict[str, Any]):
         override = config.get("safety_override")
@@ -644,7 +713,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             for cat in cls.CORE_HARM_CATEGORIES
         ]
 
-    STORE_MODES = ("new", "previous", "manual", "disabled")
+    STORE_MODES = ("new", "previous", "manual", "custom", "disabled")
 
     @classmethod
     def _normalize_store_mode(cls, store: Any) -> str:
@@ -676,7 +745,8 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                                              cache_ttl_minutes=60, cache_seed=0, image_size="None",
                                              store="new", previous_interaction_id="", safety_settings=None,
                                              schema_identity=None, precomputed_image_hashes=None,
-                                             audio_hashes=(), audio_mime_types=()):
+                                             audio_hashes=(), audio_mime_types=(), engine="interactions",
+                                             raw_previous_interaction_id=""):
 
         def get_tensor_hash(tensor):
             if tensor is None:
@@ -761,6 +831,8 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             str(previous_interaction_id),
             str(safety_settings),
             schema_identity,
+            str(engine),
+            str(raw_previous_interaction_id),
         )
 
         cached = cls._cache.get(fingerprint)
@@ -894,6 +966,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                         include_thoughts=False, thinking_level=None, media_resolution=None,
                         retry_pattern="", max_retries=3, timeout_fallback_text="",
                         image_size="None", store="new", previous_interaction_id="",
+                        engine="interactions",
                         video: GeminiVideoConfig.Type | None = None,
                         audio: GeminiAudioConfig.Type | None = None,
                         image_inputs: IO.Autogrow.Type | None = None,
@@ -907,11 +980,11 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
         cls._check_interrupt()
         print(f"[INFO] SSL_GeminiInteractionsTextPrompt execute called, model: {model}")
 
-        # If model is an image generation model, reroute to SSL_GeminiTextPrompt (GenerateContent)
-        if model in cls.IMAGE_MODELS:
-            print(f"[INFO] Model '{model}' is an image generation model; rerouting to GenerateContent engine (SSL_GeminiTextPrompt).")
+        # If model is an image generation model or engine is generate_content, reroute to SSL_GeminiTextPrompt (GenerateContent)
+        if engine == "generate_content" or model in cls.IMAGE_MODELS:
+            print(f"[INFO] Routing to GenerateContent engine (SSL_GeminiTextPrompt) [engine={engine}, model={model}].")
             gen_output = SSL_GeminiTextPrompt.execute(
-                config=config,
+                config=cls._adapt_config_for_generate_content(config),
                 prompt=prompt,
                 system_instruction=system_instruction,
                 model=model,
@@ -998,6 +1071,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             audio_mime_types = tuple(m for _, m in audio_items)
         store_mode = cls._normalize_store_mode(store)
         store_enabled = store_mode != "disabled"
+        custom_alias = str(previous_interaction_id or "").strip() if store_mode == "custom" else ""
         if store_mode == "new":
             effective_previous_id = ""
         elif store_mode == "previous":
@@ -1006,11 +1080,19 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 print(f"[INFO] Automatically continuing last interaction from store: {effective_previous_id}")
         elif store_mode == "manual":
             effective_previous_id = str(previous_interaction_id or "").strip() or str(chained_previous_id or "").strip()
+        elif store_mode == "custom":
+            bound_id = GeminiInteractionsStoreManager.get_named_interaction_id(custom_alias) if custom_alias else ""
+            effective_previous_id = str(chained_previous_id or "").strip() or bound_id
+            if effective_previous_id:
+                print(f"[INFO] Continuing custom named interaction '{custom_alias}': {effective_previous_id}")
+            else:
+                print(f"[INFO] Custom named interaction '{custom_alias}' not found in store; starting fresh.")
         else:
             effective_previous_id = ""
 
         resolved_safety_settings = cls._resolve_safety_settings(config)
         precomputed_image_hashes = prepared_images["image_hashes"] if prepared_images is not None else None
+        raw_previous_interaction_id = str(previous_interaction_id or "").strip()
         fingerprint, cached = cls._compute_fingerprint_and_check_cache(
             config, prompt, system_instruction, model, max_output_tokens,
             include_images, aspect_ratio, bypass_mode, use_seed, fp_seed,
@@ -1027,6 +1109,8 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             precomputed_image_hashes=precomputed_image_hashes,
             audio_hashes=audio_hashes,
             audio_mime_types=audio_mime_types,
+            engine=engine,
+            raw_previous_interaction_id=raw_previous_interaction_id,
         )
 
         if cached is not None:
@@ -1069,9 +1153,9 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             try:
                 vertexai_express = config.get("vertexai_express", False)
                 use_vertexai_env = config.get("use_vertexai_env", False)
-                api_version = config.get("api_version") or "v1beta"
-                if (use_vertexai_env or vertexai_express) and api_version == "v1beta":
-                    api_version = "v1beta1"
+                is_vertex = bool(use_vertexai_env or vertexai_express)
+                raw_api_version = config.get("api_version")
+                api_version = cls._normalize_api_version(raw_api_version, is_vertex)
                 project = config.get("vertexai_project")
                 location = config.get("vertexai_location")
                 credentials_path = config.get("google_application_credentials")
@@ -1355,6 +1439,8 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                         # If previous interaction was specified/auto-used but expired or not found, fall back to new interaction
                         if effective_previous_id and ("not found" in err_str or "expired" in err_str or "404" in err_str or "invalid" in err_str):
                             print(f"[INFO] Previous interaction '{effective_previous_id}' expired/invalid ({e}). Starting fresh interaction.")
+                            if custom_alias:
+                                GeminiInteractionsStoreManager.delete_named_interaction_id(custom_alias)
                             effective_previous_id = ""
                             try:
                                 response = create_interaction_once(current_seed, "")
@@ -1564,7 +1650,10 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
 
         # Record interaction in local store on success
         if is_success and store_enabled and interaction_id_output:
-            GeminiInteractionsStoreManager.record_interaction(interaction_id_output, model)
+            if store_mode == "custom" and custom_alias:
+                GeminiInteractionsStoreManager.set_named_interaction_id(custom_alias, interaction_id_output, model)
+            else:
+                GeminiInteractionsStoreManager.record_interaction(interaction_id_output, model)
 
         # Cache the result if seed used and successful
         if use_seed and is_success:
@@ -1586,6 +1675,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 include_thoughts=False, thinking_level=None, media_resolution=None,
                 retry_pattern="", max_retries=3, timeout_fallback_text="",
                 image_size="None", store="new", previous_interaction_id="",
+                engine="interactions",
                 video: GeminiVideoConfig.Type | None = None,
                 audio: GeminiAudioConfig.Type | None = None,
                 image_inputs: IO.Autogrow.Type | None = None,
@@ -1593,6 +1683,61 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
 
         def _is_list_arg(val):
             return isinstance(val, list) and not isinstance(val, (str, bytes, dict))
+
+        def _unwrap_scalar(val, default=None):
+            while isinstance(val, list) and len(val) > 0 and (isinstance(val[0], list) or not isinstance(val, dict)):
+                val = val[0]
+            if isinstance(val, list) and len(val) == 1:
+                val = val[0]
+            return val if val is not None else default
+
+        engine_val = str(_unwrap_scalar(engine, "interactions") or "interactions").lower()
+        model_val = _unwrap_scalar(model, "gemini-2.5-flash")
+
+        # Top-level routing to GenerateContent engine
+        if engine_val == "generate_content" or model_val in cls.IMAGE_MODELS:
+            print(f"[INFO] Routing to GenerateContent engine (SSL_GeminiTextPrompt) [engine={engine_val}, model={model_val}].")
+            gen_output = SSL_GeminiTextPrompt.execute(
+                config=cls._adapt_config_for_generate_content(config),
+                prompt=prompt,
+                system_instruction=system_instruction,
+                model=model,
+                temperature=temperature,
+                top_p=top_p,
+                top_k=top_k,
+                max_output_tokens=max_output_tokens,
+                include_images=include_images,
+                aspect_ratio=aspect_ratio,
+                bypass_mode=bypass_mode,
+                thinking_budget=thinking_budget,
+                use_proxy=use_proxy,
+                proxy_host=proxy_host,
+                proxy_port=proxy_port,
+                use_seed=use_seed,
+                seed=seed,
+                timeout=timeout,
+                include_thoughts=include_thoughts,
+                thinking_level=thinking_level,
+                media_resolution=media_resolution,
+                retry_pattern=retry_pattern,
+                max_retries=max_retries,
+                timeout_fallback_text=timeout_fallback_text,
+                image_size=image_size,
+                video=video,
+                audio=audio,
+                image_inputs=image_inputs,
+                response_schema=response_schema,
+            )
+            is_out_list = isinstance(gen_output[0], list)
+            interaction_id_out = [""] * len(gen_output[0]) if is_out_list else ""
+            return IO.NodeOutput(
+                gen_output[0],
+                gen_output[1],
+                gen_output[2],
+                gen_output[3],
+                gen_output[4],
+                interaction_id_out,
+            )
 
         def _extract_seed_list(val):
             if not isinstance(val, (list, tuple)):
@@ -1611,9 +1756,24 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                     flat.append(int(item))
             return flat
 
+        def _get_audio_inputs_len(audio_arg):
+            if not isinstance(audio_arg, dict):
+                return 0
+            ainputs = audio_arg.get("audio_inputs")
+            if not isinstance(ainputs, dict):
+                return 0
+            return max((len(v) for v in ainputs.values() if _is_list_arg(v)), default=0)
+
         is_prompt_list = _is_list_arg(prompt)
         is_video_list = _is_list_arg(video)
         is_audio_list = _is_list_arg(audio)
+        audio_list = audio if is_audio_list else [audio]
+        max_audio_inputs_len = (
+            max((_get_audio_inputs_len(a) for a in audio_list), default=0)
+            if is_audio_list
+            else _get_audio_inputs_len(audio)
+        )
+        has_audio_inputs_list = max_audio_inputs_len > 1
         extracted_seeds = _extract_seed_list(seed)
         is_seed_list = extracted_seeds is not None
         is_config_list = _is_list_arg(config)
@@ -1624,7 +1784,15 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
         )
         is_image_list = max_image_list_len > 0
 
-        is_batch = is_prompt_list or is_video_list or is_audio_list or is_seed_list or is_config_list or is_image_list
+        is_batch = (
+            is_prompt_list
+            or is_video_list
+            or is_audio_list
+            or is_seed_list
+            or is_config_list
+            or is_image_list
+            or has_audio_inputs_list
+        )
 
         if not is_batch:
             return cls._execute_single(
@@ -1637,12 +1805,12 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 media_resolution=media_resolution, retry_pattern=retry_pattern, max_retries=max_retries,
                 timeout_fallback_text=timeout_fallback_text, image_size=image_size, store=store,
                 previous_interaction_id=previous_interaction_id,
+                engine=engine_val,
                 video=video, audio=audio, image_inputs=image_inputs, response_schema=response_schema,
             )
 
         prompt_list = prompt if is_prompt_list else [prompt]
         video_list = video if is_video_list else [video]
-        audio_list = audio if is_audio_list else [audio]
         seed_list = extracted_seeds if is_seed_list else [seed]
         config_list = config if is_config_list else [config]
 
@@ -1650,17 +1818,11 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             len(prompt_list) if is_prompt_list else 1,
             len(video_list) if is_video_list else 1,
             len(audio_list) if is_audio_list else 1,
+            max_audio_inputs_len if has_audio_inputs_list else 1,
             len(seed_list) if is_seed_list else 1,
             len(config_list) if is_config_list else 1,
             max_image_list_len if is_image_list else 1,
         )
-
-        def _unwrap_scalar(val, default=None):
-            while isinstance(val, list) and len(val) > 0 and (isinstance(val[0], list) or not isinstance(val, dict)):
-                val = val[0]
-            if isinstance(val, list) and len(val) == 1:
-                val = val[0]
-            return val if val is not None else default
 
         def _get_aligned(val, idx, default=None):
             if isinstance(val, list) and val:
@@ -1697,6 +1859,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             (is_prompt_list and len(prompt_list) > 1)
             or (is_video_list and len(video_list) > 1)
             or (is_audio_list and len(audio_list) > 1)
+            or (has_audio_inputs_list and max_audio_inputs_len > 1)
             or (max_image_list_len > 1)
         )
 
@@ -1704,6 +1867,16 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             p = prompt_list[min(idx, len(prompt_list) - 1)] if prompt_list else ""
             v = video_list[min(idx, len(video_list) - 1)] if video_list else None
             a = audio_list[min(idx, len(audio_list) - 1)] if audio_list else None
+            if has_audio_inputs_list and isinstance(a, dict) and isinstance(a.get("audio_inputs"), dict):
+                item_audio_inputs = {}
+                for k, val in a["audio_inputs"].items():
+                    if _is_list_arg(val) and val:
+                        item_audio_inputs[k] = val[min(idx, len(val) - 1)]
+                    else:
+                        item_audio_inputs[k] = val
+                item_audio = dict(a)
+                item_audio["audio_inputs"] = item_audio_inputs
+                a = item_audio
             if isinstance(image_inputs, dict):
                 item_imgs = {}
                 for k, val in image_inputs.items():
@@ -1721,8 +1894,11 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             item_cfg = dict(raw_cfg) if isinstance(raw_cfg, dict) else dict(config_val)
 
             sys_inst = _get_aligned(system_instruction, idx, "You are a helpful AI assistant.")
-            eff_store = "previous" if (store_val == "new" and idx > 0) else store_val
-            if eff_store == "manual":
+            eff_store = (
+                "previous" if (store_val in ("new", "manual", "custom") and idx > 0)
+                else store_val
+            )
+            if eff_store in ("manual", "custom"):
                 if is_prev_id_list or idx == 0:
                     prev_id = str(_get_aligned(previous_interaction_id, idx, "") or "").strip()
                 else:
@@ -1758,6 +1934,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 "image_size": img_size_val,
                 "store": eff_store,
                 "previous_interaction_id": prev_id,
+                "engine": engine_val,
                 "video": v,
                 "audio": a,
                 "image_inputs": item_imgs,
@@ -1803,7 +1980,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 precomputed_video = None
 
         precomputed_audio = None
-        if len(audio_list) == 1 and audio_list[0] is not None and model_val not in cls.IMAGE_MODELS:
+        if len(audio_list) == 1 and max_audio_inputs_len <= 1 and audio_list[0] is not None and model_val not in cls.IMAGE_MODELS:
             try:
                 a_items, _ = cls._serialize_audio(audio_list[0])
                 a_hashes = tuple(hashlib.sha256(b).hexdigest() for b, _ in a_items)
@@ -1828,6 +2005,10 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             batch_results.append(item_res)
             if store_val != "disabled" and item_res[5]:
                 chained_interaction_id = str(item_res[5]).strip()
+                if store_val == "custom":
+                    c_alias = str(_get_aligned(previous_interaction_id, 0, "") or "").strip()
+                    if c_alias:
+                        GeminiInteractionsStoreManager.set_named_interaction_id(c_alias, chained_interaction_id, model_val)
 
         return IO.NodeOutput(
             [r[0] for r in batch_results],
