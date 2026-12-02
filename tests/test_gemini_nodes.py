@@ -29,6 +29,8 @@ def structured_client(monkeypatch):
                 response = response()
             if isinstance(response, Exception):
                 raise response
+            if hasattr(response, "candidates"):
+                return response
             parts = [SimpleNamespace(text=text, thought=kind == "thought", inline_data=None) for kind, text in response]
             return SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=parts))])
 
@@ -109,6 +111,36 @@ def test_invalid_structured_answer_is_not_cached(structured_client, text):
     assert output[0].startswith("API call/processing error:")
     assert output[3] == output[4] == ""
     assert not gemini_nodes.SSL_GeminiTextPrompt._cache
+
+
+def test_truncated_structured_answer_reports_max_tokens_and_supports_retry(structured_client, capsys):
+    truncated = SimpleNamespace(
+        candidates=[
+            SimpleNamespace(
+                finish_reason=SimpleNamespace(name="MAX_TOKENS"),
+                content=SimpleNamespace(parts=[SimpleNamespace(text='{"timeline": [{"visual": "cut mid-str', thought=False, inline_data=None)]),
+            )
+        ],
+        usage_metadata=SimpleNamespace(candidates_token_count=5800, thoughts_token_count=2392, total_token_count=9200),
+    )
+    structured_client.responses = [truncated]
+    args = _execute_kwargs(_config())
+    args.update(response_schema={}, max_output_tokens=8192, use_seed=True, seed=4)
+    output = gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
+    assert "Finish Reason: MAX_TOKENS" in output[0]
+    assert "output_tokens=5800" in output[0]
+    assert "thoughts_tokens=2392" in output[0]
+    assert "max_output_tokens=8192" in output[0]
+    assert "increase max_output_tokens" in output[0]
+    assert output[3] == output[4] == ""
+    assert "cut mid-str" in capsys.readouterr().out
+    assert not gemini_nodes.SSL_GeminiTextPrompt._cache
+
+    structured_client.responses = [truncated, [("final", '{"ok": true}')]]
+    args.update(retry_pattern="Finish Reason: MAX_TOKENS", max_retries=1)
+    recovered = gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
+    assert recovered[0] == recovered[3] == '{"ok": true}'
+    assert len(structured_client.calls) == 3
 
 
 def test_schema_snapshot_and_result_cache(structured_client):

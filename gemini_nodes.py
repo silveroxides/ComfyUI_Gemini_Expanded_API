@@ -1211,6 +1211,61 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
     def _reject_json_constant(value):
         raise ValueError(f"Structured response contains invalid JSON constant: {value}.")
 
+    @staticmethod
+    def _extract_finish_reason(api_response: Any) -> str | None:
+        candidates = getattr(api_response, "candidates", None)
+        if not candidates or candidates[0] is None:
+            return None
+        fr = getattr(candidates[0], "finish_reason", None)
+        if fr is None:
+            return None
+        name = getattr(fr, "name", None)
+        if isinstance(name, str) and name:
+            return name.upper()
+        text = str(fr).strip()
+        if "." in text:
+            text = text.rsplit(".", 1)[-1]
+        return text.upper() if text else None
+
+    @staticmethod
+    def _extract_usage_summary(api_response: Any) -> str:
+        usage = getattr(api_response, "usage_metadata", None)
+        if usage is None:
+            return ""
+        fields = []
+        for attr, label in (
+            ("candidates_token_count", "output_tokens"),
+            ("thoughts_token_count", "thoughts_tokens"),
+            ("total_token_count", "total_tokens"),
+        ):
+            val = getattr(usage, attr, None)
+            if isinstance(val, int) and not isinstance(val, bool):
+                fields.append(f"{label}={val}")
+        return ", ".join(fields)
+
+    @classmethod
+    def _validate_structured_json_response(cls, current_text_output: str, api_response: Any, max_output_tokens: Any) -> None:
+        try:
+            json.loads(current_text_output, parse_constant=cls._reject_json_constant)
+        except Exception as json_err:
+            finish_reason = cls._extract_finish_reason(api_response)
+            usage_summary = cls._extract_usage_summary(api_response)
+            details = []
+            if finish_reason:
+                details.append(f"Finish Reason: {finish_reason}")
+            if usage_summary:
+                details.append(usage_summary)
+            if max_output_tokens is not None:
+                details.append(f"max_output_tokens={max_output_tokens}")
+            details.append(f"chars={len(current_text_output)}")
+            detail_str = "; ".join(details)
+            tail_preview = ascii(current_text_output[-200:]) if current_text_output else "''"
+            print(f"[WARNING] Gemini structured JSON parse failed ({detail_str}): {json_err} | tail={tail_preview}")
+            msg = f"Structured JSON error: {json_err} ({detail_str})."
+            if finish_reason == "MAX_TOKENS":
+                msg += " Response was truncated at max_output_tokens (thinking tokens share this budget); increase max_output_tokens or lower thinking_level/thinking_budget."
+            raise ValueError(msg) from json_err
+
     @classmethod
     def _check_interrupt(cls):
         comfy.model_management.throw_exception_if_processing_interrupted()
@@ -1719,12 +1774,8 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                         response = generate_once()
                         if cancel_event.is_set():
                             return
-                        if not (response.candidates and getattr(response.candidates[0].content, 'parts', None)):
-                            finish_reason = "UNKNOWN"
-                            if response.candidates:
-                                fr = getattr(response.candidates[0], 'finish_reason', None)
-                                if fr is not None and hasattr(fr, 'name'):
-                                    finish_reason = fr.name
+                        if not (response.candidates and response.candidates[0] is not None and getattr(response.candidates[0].content, 'parts', None)):
+                            finish_reason = cls._extract_finish_reason(response) or "UNKNOWN"
                             raise ValueError(f"Response was empty or blocked (Finish Reason: {finish_reason}).")
                         api_response = response
                         break
@@ -1766,7 +1817,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                     if current_image_tensor is None:
                         current_image_tensor = cls.generate_empty_image()
                     if schema_snapshot is not None:
-                        json.loads(current_text_output, parse_constant=cls._reject_json_constant)
+                        cls._validate_structured_json_response(current_text_output, api_response, max_output_tokens)
                     result_queue.put(("success", (current_text_output, current_image_tensor, current_thoughts_output)))
                 except Exception as e_proc:
                     result_queue.put(("error", e_proc))
