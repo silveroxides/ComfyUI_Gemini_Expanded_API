@@ -1214,3 +1214,41 @@ def test_custom_store_settled_fingerprint_cache_and_batch_head(mock_interactions
     assert len(mock_interactions_client.calls) == 5
 
 
+def test_interactions_generate_content_route_gemini_3_models(monkeypatch, tmp_path):
+    from custom_nodes.ComfyUI_Gemini_Expanded_API import gemini_nodes
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.models = SimpleNamespace(
+                generate_content=lambda **kw: (
+                    calls.append(kw["config"].model_copy(deep=True)),
+                    SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[SimpleNamespace(text="ok", thought=False, inline_data=None)]))]),
+                )[1]
+            )
+
+    monkeypatch.setattr(gemini_nodes.genai, "Client", FakeClient)
+    monkeypatch.setattr(gemini_nodes.folder_paths, "get_output_directory", lambda: str(tmp_path))
+    gemini_nodes.SSL_GeminiTextPrompt._cache.clear()
+    gemini_nodes.SSL_GeminiTextPrompt._client_cache.clear()
+
+    for model in ("gemini-3.1-flash-lite", "gemini-3.5-flash"):
+        out = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(
+            **_execute_kwargs(
+                config=[_config()],
+                prompt=["test prompt"],
+                model=[model],
+                engine=["generate_content"],
+                thinking_level=["low"],
+                thinking_budget=[0],
+                temperature=[0.8],
+            )
+        )
+        assert out[0] == ["ok"]
+        assert calls[-1].thinking_config.thinking_level.value == "LOW"
+        assert calls[-1].thinking_config.thinking_budget is None
+        assert calls[-1].temperature == 0.8
+    assert len(calls) == 2
+
+

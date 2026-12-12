@@ -2235,4 +2235,29 @@ def test_audio_list_input_batches_turns_one_clip_per_turn(structured_client):
         assert len(audio_parts) == 1
 
 
+def test_gemini_3_5_flash_thinking_config_and_cache_fingerprint(structured_client):
+    args = _execute_kwargs(_config())
+    args.update(
+        model="gemini-3.5-flash",
+        thinking_level="low",
+        thinking_budget=2048,
+        temperature=0.8,
+        use_seed=True,
+        seed=42,
+    )
+    gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
+    sent = structured_client.calls[-1]["config"]
+    assert sent.thinking_config.thinking_level.value == "LOW"
+    assert sent.thinking_config.thinking_budget is None
+    assert sent.temperature == 0.8
+
+    args["thinking_budget"] = 8192
+    gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
+    assert len(structured_client.calls) == 1
+
+    args.update(thinking_level="None", thinking_budget=4096, include_thoughts=False)
+    gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
+    assert structured_client.calls[-1]["config"].thinking_config is None
+
+
 

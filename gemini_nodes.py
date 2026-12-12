@@ -343,7 +343,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
     ]
     GEN3_THINKING_MODELS = [
-        "gemini-3.1-pro-preview",
+        "gemini-3.1-flash-lite", "gemini-3.1-pro-preview",
         "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
     ]
     IMAGE_MODELS = [
@@ -887,12 +887,12 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             eff_thinking_level = cls._resolve_gemini_3_7_thinking_level(thinking_level, model)
             eff_include_thoughts = include_thoughts
 
-        elif model in cls.GEN3_THINKING_MODELS and thinking_level is not None and thinking_level != "None":
-            if thinking_level == "xhigh":
-                raise ValueError(f"{model} does not support xhigh thinking_level.")
-            eff_thinking_level = thinking_level
+        elif model in cls.GEN3_THINKING_MODELS:
+            if thinking_level not in (None, "None"):
+                if thinking_level == "xhigh":
+                    raise ValueError(f"{model} does not support xhigh thinking_level.")
+                eff_thinking_level = thinking_level
             eff_include_thoughts = include_thoughts
-            # Budget is ignored in this specific branch
 
         elif model in cls.THINKING_MODELS:
             eff_thinking_budget = int(thinking_budget)
@@ -1169,18 +1169,22 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 system_instruction=[types.Part.from_text(text=padded_system_instruction)],
             )
 
-        G3Pro = ["gemini-3.1-pro-preview"]
-        # Modified: Added check for thinking_level != "None"
-        if model in G3Pro and thinking_level is not None and thinking_level != "None":
-            if thinking_level == "xhigh":
-                raise ValueError(f"{model} does not support xhigh thinking_level.")
+        if model in cls.GEN3_THINKING_MODELS:
+            if thinking_level not in (None, "None"):
+                if thinking_level == "xhigh":
+                    raise ValueError(f"{model} does not support xhigh thinking_level.")
+                thinking_cfg = types.ThinkingConfig(include_thoughts=include_thoughts, thinking_level=thinking_level)
+            elif include_thoughts:
+                thinking_cfg = types.ThinkingConfig(include_thoughts=True)
+            else:
+                thinking_cfg = None
             return types.GenerateContentConfig(
                 temperature=temperature,
                 top_p=top_p,
                 top_k=top_k,
                 max_output_tokens=max_output_tokens,
                 safety_settings=safety,
-                thinking_config=types.ThinkingConfig(include_thoughts=include_thoughts, thinking_level=thinking_level),
+                thinking_config=thinking_cfg,
                 response_modalities=response_modalities,
                 system_instruction=[types.Part.from_text(text=padded_system_instruction)],
             )
