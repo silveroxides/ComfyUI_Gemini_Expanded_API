@@ -1169,8 +1169,48 @@ def test_custom_store_mode_expired_alias_eviction(mock_interactions_client):
     assert interactions_nodes.GeminiInteractionsStoreManager.get_named_interaction_id("expired_alias") == "new_healthy_server_id"
 
 
+def test_custom_store_settled_fingerprint_cache_and_batch_head(mock_interactions_client):
+    interactions_nodes.SSL_GeminiInteractionsStore.execute(clear_history=True)
+    mock_interactions_client.responses = [
+        {"text": "R1", "id": "srv_1"},
+        {"text": "R2", "id": "srv_2"},
+        {"text": "R3", "id": "srv_3"},
+        {"text": "B0", "id": "b_0"},
+        {"text": "B1", "id": "b_1"},
+    ]
+    args = _execute_kwargs(
+        config=[_config(use_cache=True, cache_seed=77)],
+        prompt=["Turn 1"],
+        store=["custom"],
+        previous_interaction_id=["alpha_id"],
+        use_seed=[True],
+        seed=[42],
+    )
+    assert interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)[5] == ["srv_1"]
+    assert interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)[5] == ["srv_1"]
+    assert len(mock_interactions_client.calls) == 1
 
+    args["prompt"] = ["Turn 2"]
+    assert interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)[5] == ["srv_2"]
+    assert mock_interactions_client.calls[-1]["previous_interaction_id"] == "srv_1"
+    assert interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)[5] == ["srv_2"]
+    assert len(mock_interactions_client.calls) == 2
 
+    interactions_nodes.SSL_GeminiInteractionsStore.execute(clear_history=True)
+    assert interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)[5] == ["srv_3"]
+    assert "previous_interaction_id" not in mock_interactions_client.calls[-1]
 
+    batch = _execute_kwargs(
+        config=[_config(use_cache=True, cache_seed=77)],
+        prompt=["B0", "B1"],
+        store=["custom"],
+        previous_interaction_id=["batch_id"],
+        use_seed=[True],
+        seed=[10],
+    )
+    assert interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**batch)[5] == ["b_0", "b_1"]
+    assert len(mock_interactions_client.calls) == 5
+    assert interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**batch)[5] == ["b_0", "b_1"]
+    assert len(mock_interactions_client.calls) == 5
 
 

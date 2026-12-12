@@ -734,6 +734,48 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
     def _serialize_audio(cls, audio_config: dict[str, Any] | None) -> tuple[list[tuple[bytes, str]], bool]:
         return SSL_GeminiTextPrompt._serialize_audio(audio_config)
 
+    FINGERPRINT_STORE_INDEX = 29
+    FINGERPRINT_PREVIOUS_ID_INDEX = 30
+    FINGERPRINT_RAW_PREVIOUS_ID_INDEX = 34
+
+    @classmethod
+    def _with_fingerprint_previous_id(cls, fingerprint: tuple, previous_interaction_id: str) -> tuple:
+        idx = cls.FINGERPRINT_PREVIOUS_ID_INDEX
+        return (*fingerprint[:idx], str(previous_interaction_id), *fingerprint[idx + 1:])
+
+    @classmethod
+    def _rebind_custom_cache_head(cls, custom_alias: str, first_output_id: str, settled_previous_id: str) -> None:
+        if not custom_alias or not first_output_id or not settled_previous_id or first_output_id == settled_previous_id:
+            return
+        store_idx = cls.FINGERPRINT_STORE_INDEX
+        prev_idx = cls.FINGERPRINT_PREVIOUS_ID_INDEX
+        raw_idx = cls.FINGERPRINT_RAW_PREVIOUS_ID_INDEX
+
+        cache_moves = [
+            (fp, cls._with_fingerprint_previous_id(fp, settled_previous_id), val)
+            for fp, val in list(cls._cache.items())
+            if (
+                len(fp) > raw_idx
+                and fp[store_idx] == "custom"
+                and fp[raw_idx] == custom_alias
+                and fp[prev_idx] != settled_previous_id
+                and len(val) > 5
+                and str(val[5] or "").strip() == first_output_id
+            )
+        ]
+        moved_fps = {}
+        for old_fp, new_fp, val in cache_moves:
+            cls._cache.pop(old_fp, None)
+            cls._cache[new_fp] = val
+            moved_fps[old_fp] = new_fp
+
+        if moved_fps:
+            for (in_seed, fp), mapped_seed in list(cls._seed_map_cache.items()):
+                new_fp = moved_fps.get(fp)
+                if new_fp is not None:
+                    cls._seed_map_cache.pop((in_seed, fp), None)
+                    cls._seed_map_cache[(in_seed, new_fp)] = mapped_seed
+
     @classmethod
     def _compute_fingerprint_and_check_cache(cls, config, prompt, system_instruction, model, max_output_tokens,
                                              include_images, aspect_ratio, bypass_mode, use_seed, seed,
@@ -1657,13 +1699,20 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
 
         # Cache the result if seed used and successful
         if use_seed and is_success:
+            cache_fingerprint = (
+                cls._with_fingerprint_previous_id(fingerprint, interaction_id_output)
+                if (store_mode == "custom" and custom_alias and interaction_id_output)
+                else fingerprint
+            )
             try:
-                cls._cache[fingerprint] = (text_output, image_tensor, final_actual_seed, structured_output, thoughts_output, interaction_id_output)
+                cls._cache[cache_fingerprint] = (text_output, image_tensor, final_actual_seed, structured_output, thoughts_output, interaction_id_output)
             except Exception:
                 pass
 
             if retry_pattern and max_retries > 0:
-                cls._seed_map_cache[seed_cache_key] = final_actual_seed
+                cls._seed_map_cache[(input_seed, cache_fingerprint)] = final_actual_seed
+                if cache_fingerprint != fingerprint:
+                    cls._seed_map_cache[seed_cache_key] = final_actual_seed
                 print(f"[INFO] Cached successful gemini seed {final_actual_seed} for input seed {input_seed}")
 
         return IO.NodeOutput(text_output, image_tensor, final_actual_seed, structured_output, thoughts_output, interaction_id_output)
@@ -1989,6 +2038,8 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             except Exception:
                 precomputed_audio = None
 
+        c_alias = str(_get_aligned(previous_interaction_id, 0, "") or "").strip() if store_val == "custom" else ""
+        initial_bound_id = GeminiInteractionsStoreManager.get_named_interaction_id(c_alias) if c_alias else ""
         batch_results = []
         chained_interaction_id = ""
         for idx in range(batch_count):
@@ -2005,10 +2056,13 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             batch_results.append(item_res)
             if store_val != "disabled" and item_res[5]:
                 chained_interaction_id = str(item_res[5]).strip()
-                if store_val == "custom":
-                    c_alias = str(_get_aligned(previous_interaction_id, 0, "") or "").strip()
-                    if c_alias:
-                        GeminiInteractionsStoreManager.set_named_interaction_id(c_alias, chained_interaction_id, model_val)
+
+        if store_val == "custom" and c_alias and chained_interaction_id:
+            if chained_interaction_id != initial_bound_id:
+                GeminiInteractionsStoreManager.set_named_interaction_id(c_alias, chained_interaction_id, model_val)
+            if use_seed_val and batch_results:
+                first_id = str(batch_results[0][5] or "").strip()
+                cls._rebind_custom_cache_head(c_alias, first_id, chained_interaction_id)
 
         return IO.NodeOutput(
             [r[0] for r in batch_results],
