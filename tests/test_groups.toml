@@ -4,6 +4,7 @@ paths = [
   "__init__.py",
   "gemini_nodes.py",
   "response_schema.py",
+  "timestamp_grounding.py",
 ]
 python_tests = [
   "tests/test_gemini_nodes.py",
@@ -26,6 +27,7 @@ frontend_tests = ["tests/test_gemini_config.mjs"]
 paths = [
   "__init__.py",
   "interactions_nodes.py",
+  "timestamp_grounding.py",
 ]
 python_tests = [
   "tests/test_interactions_nodes.py",

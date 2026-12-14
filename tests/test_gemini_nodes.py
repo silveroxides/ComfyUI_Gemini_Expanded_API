@@ -427,8 +427,32 @@ def test_video_config_exposes_native_video_and_integer_fps():
     fps = next(input_ for input_ in schema.inputs if input_.id == "fps")
     pad_at_start = next(input_ for input_ in schema.inputs if input_.id == "pad_at_start")
     duration_aware_padding = next(input_ for input_ in schema.inputs if input_.id == "duration_aware_padding")
+    ts_grounding = next(input_ for input_ in schema.inputs if input_.id == "timestamp_grounding")
 
-    assert [input_.id for input_ in schema.inputs] == ["video", "fps", "pad_at_start", "duration_aware_padding"]
+    assert [input_.id for input_ in schema.inputs] == [
+        "video",
+        "fps",
+        "pad_at_start",
+        "duration_aware_padding",
+        "timestamp_grounding",
+    ]
+    assert isinstance(ts_grounding, gemini_nodes.IO.DynamicCombo.Input)
+    assert ts_grounding.optional is True
+    dsp_ids = ["speech_snr_db", "speech_merge_gap_ms", "transient_prominence", "transient_min_gap_ms", "max_events_per_min"]
+    hud_ids = ["hud_placement", "hud_downsample_to_fps"]
+    assert {opt.key: [child.id for child in opt.inputs] for opt in ts_grounding.options} == {
+        "none": [],
+        "dsp_timeline": ["clock_origin", *dsp_ids],
+        "visual_hud": [*hud_ids, "clock_origin"],
+        "hybrid_hud_and_dsp": [*hud_ids, "clock_origin", *dsp_ids],
+        "hybrid_hud_dsp_and_asr": [*hud_ids, "clock_origin", *dsp_ids, "asr_diarization"],
+    }
+    assert [opt.key for opt in ts_grounding.options] == list(gemini_nodes.timestamp_grounding.VIDEO_GROUNDING_MODES)
+    all_ts_inputs = ts_grounding.get_all()
+    child_ts_inputs = all_ts_inputs[1:]
+    assert len(child_ts_inputs) == len({id(inp) for inp in child_ts_inputs})
+    assert all(getattr(inp, "tooltip", None) for inp in all_ts_inputs)
+    assert all(not getattr(inp, "advanced", False) for inp in child_ts_inputs)
     assert fps.default == 1
     assert fps.min == 1
     assert fps.max == 24
@@ -441,7 +465,35 @@ def test_video_config_exposes_native_video_and_integer_fps():
         "fps": 2,
         "pad_at_start": True,
         "duration_aware_padding": True,
+        "timestamp_grounding": "none",
+        "hud_placement": "top_letterbox",
+        "hud_downsample_to_fps": True,
+        "clock_origin": "source_media",
+        "speech_snr_db": 10.0,
+        "speech_merge_gap_ms": 120,
+        "transient_prominence": 4.0,
+        "transient_min_gap_ms": 40,
+        "max_events_per_min": 0,
+        "asr_diarization": False,
     }
+    dyn_out = gemini_nodes.SSL_GeminiVideoConfig.execute(
+        native_video,
+        4,
+        False,
+        False,
+        timestamp_grounding={
+            "timestamp_grounding": "visual_hud",
+            "hud_placement": "bottom_letterbox",
+            "timestamp_grounding.hud_downsample_to_fps": False,
+            "clock_origin": "padded_container",
+        },
+    )
+    assert dyn_out[0]["timestamp_grounding"] == "visual_hud"
+    assert dyn_out[0]["hud_placement"] == "bottom_letterbox"
+    assert dyn_out[0]["hud_downsample_to_fps"] is False
+    assert dyn_out[0]["clock_origin"] == "padded_container"
+    assert dyn_out[0]["speech_snr_db"] == 10.0
+    assert dyn_out[0]["asr_diarization"] is False
 
 
 def test_video_start_padding_matches_resolution_and_half_sampling_interval(monkeypatch):
@@ -2000,10 +2052,31 @@ def _make_audio(duration_sec=0.1, sample_rate=16000, channels=2, batch=1, freq=4
 
 def test_audio_config_exposes_format_timestamp_and_autogrow():
     schema = gemini_nodes.SSL_GeminiAudioConfig.define_schema()
-    assert [input_.id for input_ in schema.inputs] == ["format", "audio_timestamp", "audio_inputs"]
+    assert [input_.id for input_ in schema.inputs] == [
+        "format",
+        "audio_timestamp",
+        "timestamp_grounding",
+        "audio_inputs",
+    ]
     fmt_input = schema.inputs[0]
     ts_input = schema.inputs[1]
-    autogrow = schema.inputs[2]
+    grounding_input = schema.inputs[2]
+    autogrow = schema.inputs[-1]
+    dsp_ids = ["speech_snr_db", "speech_merge_gap_ms", "transient_prominence", "transient_min_gap_ms", "max_events_per_min"]
+    assert isinstance(grounding_input, gemini_nodes.IO.DynamicCombo.Input)
+    assert grounding_input.optional is True
+    assert [opt.key for opt in grounding_input.options] == list(gemini_nodes.timestamp_grounding.AUDIO_GROUNDING_MODES)
+    assert {opt.key: [child.id for child in opt.inputs] for opt in grounding_input.options} == {
+        "none": [],
+        "dsp_timeline": dsp_ids,
+        "asr_word_timestamps": ["asr_diarization"],
+        "dsp_and_asr": [*dsp_ids, "asr_diarization"],
+    }
+    all_grounding_inputs = grounding_input.get_all()
+    child_grounding_inputs = all_grounding_inputs[1:]
+    assert len(child_grounding_inputs) == len({id(inp) for inp in child_grounding_inputs})
+    assert all(getattr(inp, "tooltip", None) for inp in all_grounding_inputs)
+    assert all(not getattr(inp, "advanced", False) for inp in child_grounding_inputs)
     assert fmt_input.options == ["mp3", "flac", "wav"]
     assert fmt_input.default == "mp3"
     assert ts_input.default is False
@@ -2021,6 +2094,38 @@ def test_audio_config_exposes_format_timestamp_and_autogrow():
     assert output[0] == {
         "format": "flac",
         "audio_timestamp": True,
+        "timestamp_grounding": "none",
+        "speech_snr_db": 10.0,
+        "speech_merge_gap_ms": 120,
+        "transient_prominence": 4.0,
+        "transient_min_gap_ms": 40,
+        "max_events_per_min": 0,
+        "asr_diarization": False,
+        "audio_inputs": {"audio_1": clip},
+    }
+    dyn_audio = gemini_nodes.SSL_GeminiAudioConfig.execute(
+        format="wav",
+        audio_timestamp=False,
+        timestamp_grounding={
+            "timestamp_grounding": "dsp_and_asr",
+            "speech_snr_db": 14.5,
+            "asr_diarization": True,
+        },
+        **{
+            "timestamp_grounding.transient_min_gap_ms": 60,
+            "audio_inputs.audio_1": clip,
+        },
+    )
+    assert dyn_audio[0] == {
+        "format": "wav",
+        "audio_timestamp": False,
+        "timestamp_grounding": "dsp_and_asr",
+        "speech_snr_db": 14.5,
+        "speech_merge_gap_ms": 120,
+        "transient_prominence": 4.0,
+        "transient_min_gap_ms": 60,
+        "max_events_per_min": 0,
+        "asr_diarization": True,
         "audio_inputs": {"audio_1": clip},
     }
 
@@ -2258,6 +2363,181 @@ def test_gemini_3_5_flash_thinking_config_and_cache_fingerprint(structured_clien
     args.update(thinking_level="None", thinking_budget=4096, include_thoughts=False)
     gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
     assert structured_client.calls[-1]["config"].thinking_config is None
+
+
+def test_subsecond_timestamp_grounding_contract(monkeypatch, structured_client):
+    ts = gemini_nodes.timestamp_grounding
+    for node_cls in (gemini_nodes.SSL_GeminiVideoConfig, gemini_nodes.SSL_GeminiAudioConfig):
+        schema = node_cls.define_schema()
+        schema.validate()
+        assert node_cls.INPUT_TYPES()
+        for inp in schema.inputs:
+            items = inp.get_all() if hasattr(inp, "get_all") else [inp]
+            assert all(getattr(item, "tooltip", None) for item in items)
+        assert all(getattr(out, "tooltip", None) for out in schema.outputs)
+
+    # 1. Adversarial DSP checks: 95%-duty monologue, low male + bass BGM, post-explosion whisper,
+    # reverberant gunshot rejected from S:, 350ms multi-turn separation, t=0.000s & 8kHz hits, NaN/DC/R=-L
+    sr = 16000
+    t5 = torch.arange(int(sr * 5.0), dtype=torch.float32) / sr
+    harmonic_voice = sum((0.22 / h) * torch.sin(2 * torch.pi * 95.0 * h * t5) for h in range(1, 14))
+
+    w_monologue = torch.zeros((1, t5.numel()))
+    w_monologue[0, (t5 >= 0.10) & (t5 <= 4.85)] = harmonic_voice[(t5 >= 0.10) & (t5 <= 4.85)]
+    anc_mono = ts.extract_acoustic_anchors(w_monologue, sr)
+    assert len(anc_mono["speech_intervals_sec"]) == 1
+    assert abs(anc_mono["speech_intervals_sec"][0][0] - 0.10) < 0.03
+
+    w_bass = 0.45 * torch.sin(2 * torch.pi * 65.0 * t5) + 0.35 * torch.sin(2 * torch.pi * 110.0 * t5)
+    w_bass_sp = w_bass.unsqueeze(0).clone()
+    w_bass_sp[0, (t5 >= 1.13) & (t5 <= 2.67)] += harmonic_voice[(t5 >= 1.13) & (t5 <= 2.67)]
+    anc_bass = ts.extract_acoustic_anchors(w_bass_sp, sr)
+    assert any(abs(s - 1.13) < 0.05 and abs(e - 2.67) < 0.05 for s, e in anc_bass["speech_intervals_sec"])
+
+    t7 = torch.arange(int(sr * 7.0), dtype=torch.float32) / sr
+    torch.manual_seed(42)
+    w_dyn = torch.zeros((1, t7.numel()))
+    exp_mask = (t7 >= 0.50) & (t7 <= 0.80)
+    w_dyn[0, exp_mask] = torch.randn(int(exp_mask.sum())) * torch.exp(-(t7[exp_mask] - 0.50) / 0.055)
+    whisp_mask = (t7 >= 3.17) & (t7 <= 5.43)
+    whisp_sig = sum((0.008 / h) * torch.sin(2 * torch.pi * 180.0 * h * t7[whisp_mask]) for h in range(1, 10))
+    w_dyn[0, whisp_mask] = whisp_sig
+    anc_dyn = ts.extract_acoustic_anchors(w_dyn, sr)
+    assert any(abs(s - 3.17) < 0.05 for s, _ in anc_dyn["speech_intervals_sec"])
+    assert not any(s < 1.0 for s, _ in anc_dyn["speech_intervals_sec"])
+    assert any(abs(tr - 0.50) < 0.04 for tr in anc_dyn["transients_sec"])
+
+    # Out-of-phase stereo (R = -L) + single NaN/Inf sample + t=0.000s hit + 8 turns w/ 350ms pauses + 16 rapid clicks
+    t10 = torch.arange(int(sr * 10.0), dtype=torch.float32) / sr
+    ch_l = torch.zeros_like(t10)
+    ch_l[:160] = 0.85 * torch.randn(160)  # t = 0.000s opening transient
+    for turn_i in range(8):
+        s_t = 0.40 + turn_i * 1.10
+        e_t = s_t + 0.75  # 350 ms silence gap to next turn
+        m = (t10 >= s_t) & (t10 <= e_t)
+        ch_l[m] = sum((0.20 / h) * torch.sin(2 * torch.pi * 150.0 * h * t10[m]) for h in range(1, 10))
+    stereo_inv = torch.stack([ch_l, -ch_l], dim=0)
+    stereo_inv[0, 500] = float("nan")
+    stereo_inv[1, 501] = float("inf")
+    anc_turns = ts.extract_acoustic_anchors(stereo_inv, sr, max_events_per_min=0)
+    assert len(anc_turns["speech_intervals_sec"]) == 8
+    assert any(tr <= 0.020 for tr in anc_turns["transients_sec"])
+
+    # 2. Exterior letterbox HUD (0% scene occlusion), 0ms center playhead peak visibility, & <1000px spike max-pooling
+    base_img = torch.full((4, 144, 256, 3), 0.42, dtype=torch.float32)
+    imp_wave = torch.zeros((1, sr * 2), dtype=torch.float32)
+    imp_wave[0, sr : sr + 32] = 0.95  # 2 ms impulse at t = 1.000s
+    env = ts.compute_audio_envelope_1khz({"waveform": imp_wave + 0.05, "sample_rate": sr})
+    assert env is not None and float(env[:500].max()) == 0.0 and float(env[1000]) > 0.8
+    hud_top = ts.render_timestamp_hud(base_img, [0.85, 0.95, 1.00, 1.10], [0, 1, 2, 3], env, placement="top_letterbox")
+    hud_h = hud_top.shape[1] - base_img.shape[1]
+    assert hud_h > 0 and hud_h % 2 == 0
+    assert torch.equal(hud_top[:, hud_h:, :, :], base_img)  # 100% of original scene pixels untouched
+    # On frame 2 (t = 1.000s), center playhead must NOT erase the cyan/amber waveform peak; on all 4 frames (<1000px wide), peak stays visible
+    for f_i in range(4):
+        banner = hud_top[f_i, :hud_h, :, :]
+        cyan_or_amber = ((banner[..., 1] > 0.55) & (banner[..., 2] < 0.30)) | ((banner[..., 2] > 0.85) & (banner[..., 0] < 0.40))
+        assert bool(cyan_or_amber.any())
+
+    # 3. Audio-only PyAV MP4 decode (zero get_components() calls in unpadded dsp_timeline), padding calibration,
+    # stream label preservation ([VIDEO AUDIO] + [AUDIO 1..3]), colon+suffix offset parser, & strict ASR error propagation
+    assert ts.parse_offset_seconds("01:02.340s") == pytest.approx(62.340)
+
+    get_comp_calls = {"count": 0}
+    real_mp4_buf = gemini_nodes.BytesIO()
+    container = gemini_nodes.av.open(real_mp4_buf, mode="w", format="mp4")
+    v_stream = container.add_stream("h264", rate=24)
+    v_stream.width, v_stream.height, v_stream.pix_fmt = 64, 64, "yuv420p"
+    a_stream = container.add_stream("aac", rate=sr, layout="mono")
+    for fi in range(90):  # 3.75s @ 24 fps
+        vf = gemini_nodes.av.VideoFrame.from_ndarray(gemini_nodes.np.full((64, 64, 3), 80, dtype=gemini_nodes.np.uint8), format="rgb24")
+        for pkt in v_stream.encode(vf):
+            container.mux(pkt)
+    for pkt in v_stream.encode(None):
+        container.mux(pkt)
+    af_arr = gemini_nodes.np.ascontiguousarray(w_monologue[:, : int(sr * 3.75)].numpy())
+    af = gemini_nodes.av.AudioFrame.from_ndarray(af_arr, format="flt", layout="mono")
+    af.sample_rate = sr
+    af.pts = 0
+    for pkt in a_stream.encode(af):
+        container.mux(pkt)
+    for pkt in a_stream.encode(None):
+        container.mux(pkt)
+    container.close()
+    real_mp4_bytes = real_mp4_buf.getvalue()
+
+    def counted_get_components():
+        get_comp_calls["count"] += 1
+        return gemini_nodes.Types.VideoComponents(
+            images=torch.full((90, 64, 64, 3), 0.3, dtype=torch.float32),
+            audio={"waveform": w_monologue[:, : int(sr * 3.75)], "sample_rate": sr},
+            frame_rate=24,
+        )
+
+    stream_video = SimpleNamespace(
+        get_components=counted_get_components,
+        get_duration=lambda: 3.75,
+        get_bit_depth=lambda: None,
+        get_color_space=lambda: None,
+        save_to=lambda buf, **kw: buf.write(real_mp4_bytes),
+    )
+
+    # Unpadded dsp_timeline (via native V3 DynamicCombo dict) must decode audio directly from MP4 bytes with ZERO get_components() calls
+    vid_dsp_only = gemini_nodes.SSL_GeminiVideoConfig.execute(
+        stream_video,
+        4,
+        pad_at_start=False,
+        timestamp_grounding={"timestamp_grounding": "dsp_timeline", "speech_snr_db": 10.0},
+    )[0]
+    gemini_nodes.SSL_GeminiTextPrompt._cache.clear()
+    structured_client.responses = [[("final", "dsp-stream-ok")]]
+    res_dsp = gemini_nodes.SSL_GeminiTextPrompt.execute(
+        **{**_execute_kwargs(_config()), "model": "gemini-3.5-flash", "video": vid_dsp_only}
+    )
+    assert res_dsp[0] == "dsp-stream-ok"
+    assert get_comp_calls["count"] == 0
+    assert "[ACOUSTIC TIMELINE ANCHORS SS.mmm]" in structured_client.calls[-1]["contents"][0].parts[1].text
+
+    # Multi-stream label preservation across [VIDEO AUDIO] and [AUDIO 1..3] when AUDIO 2 has zero words
+    ref_txt = ts.build_grounding_reference_text(
+        has_hud=True,
+        pad_offset_sec=0.750,
+        clock_origin="source_media",
+        video_dsp_anchors={"speech_intervals_sec": [(0.120, 0.980)], "transients_sec": []},
+        audio_dsp_anchors=[
+            {"speech_intervals_sec": [(0.200, 0.800)], "transients_sec": []},
+            {"speech_intervals_sec": [], "transients_sec": [0.450]},
+            {"speech_intervals_sec": [(1.100, 1.900)], "transients_sec": []},
+        ],
+        video_asr_words=[{"word": "vidword", "start": 0.125, "end": 0.610, "speaker": "spk_1"}],
+        audio_asr_words=[
+            [{"word": "clipone", "start": 0.210, "end": 0.790, "speaker": ""}],
+            [],
+            [{"word": "clipthree", "start": 1.120, "end": 1.880, "speaker": "spk_2"}],
+        ],
+    )
+    assert "[START PADDING CALIBRATION]" in ref_txt and "+0.750s" in ref_txt
+    assert "[VIDEO AUDIO] W: 00.125-00.610(spk_1):vidword" in ref_txt
+    assert "[AUDIO 1] W: 00.210-00.790:clipone" in ref_txt
+    assert "[AUDIO 3] W: 01.120-01.880(spk_2):clipthree" in ref_txt
+
+    # Explicit ASR failure must return a clear error and never poison local _cache or remote _context_cache
+    gemini_nodes.SSL_GeminiTextPrompt._cache.clear()
+    gemini_nodes.SSL_GeminiTextPrompt._transcription_cache.clear()
+    monkeypatch.setattr(
+        ts,
+        "transcribe_audio_word_timestamps",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("ASR quota exceeded")),
+    )
+    aud_asr_cfg = gemini_nodes.SSL_GeminiAudioConfig.execute(
+        format="wav", timestamp_grounding="asr_word_timestamps", audio_inputs={"audio_1": _make_audio()}
+    )[0]
+    err_out = gemini_nodes.SSL_GeminiTextPrompt.execute(
+        **{**_execute_kwargs(_config()), "model": "gemini-3.5-flash", "use_seed": True, "seed": 99, "audio": aud_asr_cfg}
+    )
+    assert "Error computing timestamp grounding: ASR quota exceeded" in err_out[0]
+    assert len(gemini_nodes.SSL_GeminiTextPrompt._cache) == 0
+
 
 
 

@@ -82,9 +82,31 @@ Generated seeds use a dedicated CPU `torch.Generator`, without Python-random/Num
 ### Video Input Configuration Node
 
 - `video`: Native ComfyUI video input.
-- `fps`: Gemini sampling rate from 1 through 24 FPS.
+- `fps`: Gemini sampling rate from 1 through 24 FPS (forwarded to both GenerateContent `VideoMetadata.fps` and native Interactions `VideoContent.processing`).
 - `pad_at_start`: Prepend matching-resolution black video and silence for half one sampling interval before encoding.
 - `duration_aware_padding`: With start padding enabled, use the video's fractional-second duration rounded down to native video frames instead of the standard padding duration.
+- `timestamp_grounding`: Optional sub-second dialogue and sound timestamp grounding (`DynamicCombo`) that stops Gemini from rounding timestamps to whole (`1.0s`) or half (`0.5s`) seconds and dynamically reveals only the settings used by the selected mode:
+  - `none` (default): Sends normalized MP4/H.264 video without extra banners or timeline text; hides all grounding settings.
+  - `dsp_timeline`: Measures 10 ms-resolution speech activity (`85-3600 Hz`) and sound-effect transient peaks directly from the audio stream (decoding audio only without decoding RGB video frames) and attaches exact `SS.mmm` anchors. Reveals `clock_origin`, `speech_snr_db`, `speech_merge_gap_ms`, `transient_prominence`, `transient_min_gap_ms`, and `max_events_per_min`.
+  - `visual_hud`: Renders a high-contrast millisecond clock (`T=SSS.MMMs | MM:SS.mmm | F####`) and a 1-second sliding audio-waveform playhead with 100 ms tick marks and non-occluding center playhead carets. Reveals `hud_placement`, `hud_downsample_to_fps`, and `clock_origin`.
+  - `hybrid_hud_and_dsp`: Combines both the visual clock/waveform HUD and the 10 ms acoustic anchor timeline with zero extra API calls. Reveals the HUD controls, `clock_origin`, and the DSP controls.
+  - `hybrid_hud_dsp_and_asr`: Adds a cancellable `gemini-transcribe-1` word-timestamp pass alongside the visual HUD and DSP sound-transient anchors. Reveals the HUD controls, `clock_origin`, the DSP controls, and `asr_diarization`.
+- Mode-specific video grounding controls (shown directly under `timestamp_grounding` when used by the active mode):
+  - `hud_placement`: `top_letterbox` (default, adds an exterior top banner so zero video pixels are covered), `bottom_letterbox`, `top_overlay`, or `bottom_overlay`.
+  - `hud_downsample_to_fps`: Default `True`; resamples unpadded HUD-rendered frames to `fps` for faster encoding and smaller MP4 payloads (`False` keeps every native frame).
+  - `clock_origin`: `source_media` (default, keeps `0.000s` at the first content frame and discloses any `pad_at_start` lead-in) or `padded_container` (shifts HUD, DSP, and ASR timestamps to match padded container time).
+  - `speech_snr_db` (default `10.0`), `speech_merge_gap_ms` (default `120`), `transient_prominence` (default `4.0`), `transient_min_gap_ms` (default `40`), `max_events_per_min` (default `0` = unlimited, never truncates detected events), and `asr_diarization` (default `False`).
+
+### Audio Input Configuration Node
+
+- `format`: Inline audio container format (`mp3`, `flac`, or `wav`).
+- `audio_timestamp`: Enables GenerateContent `audio_timestamp` when set by the user (supported by Gemini on audio-only requests; rejected by Gemini if video is also connected; ignored by Interactions API).
+- `timestamp_grounding`: Optional sub-second grounding for pure audio (`DynamicCombo`) that dynamically reveals only the settings used by the selected mode:
+  - `none` (default): Sends audio without extra timeline text; hides all grounding settings.
+  - `dsp_timeline`: Reveals `speech_snr_db`, `speech_merge_gap_ms`, `transient_prominence`, `transient_min_gap_ms`, and `max_events_per_min` (`0` = unlimited).
+  - `asr_word_timestamps`: Runs `gemini-transcribe-1` for word-level speech offsets and reveals `asr_diarization`.
+  - `dsp_and_asr`: Combines both and reveals the DSP controls plus `asr_diarization`.
+- `audio_1 .. audio_100`: Ordered autogrow audio inputs. Sockets receiving Python lists execute one item per sequential batch turn; clips inside a batched 3D audio tensor are sent together in socket order.
 
 ### Response Schema Builder
 

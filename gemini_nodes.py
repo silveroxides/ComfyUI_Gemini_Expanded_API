@@ -24,6 +24,12 @@ import hashlib
 import warnings
 from typing import Any, Tuple
 
+try:
+    from . import timestamp_grounding as _ts_grounding
+except ImportError:
+    import timestamp_grounding as _ts_grounding  # type: ignore[no-redef]
+timestamp_grounding = _ts_grounding
+
 class GetKeyAPI(IO.ComfyNode):
     @classmethod
     def define_schema(cls) -> IO.Schema:
@@ -209,32 +215,250 @@ class SSL_GeminiAPIKeyConfig(IO.ComfyNode):
 
 
 
+_GROUNDING_PARAM_DEFAULTS: dict[str, Any] = {
+    "hud_placement": "top_letterbox",
+    "hud_downsample_to_fps": True,
+    "clock_origin": "source_media",
+    "speech_snr_db": 10.0,
+    "speech_merge_gap_ms": 120,
+    "transient_prominence": 4.0,
+    "transient_min_gap_ms": 40,
+    "max_events_per_min": 0,
+    "asr_diarization": False,
+}
+
+
+def _hud_grounding_inputs() -> list[IO.Input]:
+    return [
+        IO.Combo.Input(
+            "hud_placement",
+            options=list(_ts_grounding.HUD_PLACEMENT_MODES),
+            default="top_letterbox",
+            optional=True,
+            tooltip=(
+                "Where to place the visual clock and waveform bar. 'top_letterbox' (default) and 'bottom_letterbox' "
+                "add an outer bar above or below the frame so no video pixels are covered; 'top_overlay' and "
+                "'bottom_overlay' draw directly over the top or bottom edge."
+            ),
+        ),
+        IO.Boolean.Input(
+            "hud_downsample_to_fps",
+            default=True,
+            optional=True,
+            tooltip=(
+                "When pad_at_start is off, encode the HUD video at the configured sampling FPS (default True) "
+                "for faster encoding and smaller uploads. Disable to render and encode every original video frame."
+            ),
+        ),
+    ]
+
+
+def _clock_origin_input() -> IO.Input:
+    return IO.Combo.Input(
+        "clock_origin",
+        options=list(_ts_grounding.CLOCK_ORIGIN_MODES),
+        default="source_media",
+        optional=True,
+        tooltip=(
+            "Where 0.000s starts when pad_at_start is enabled. 'source_media' (default) keeps 0.000s at the first "
+            "real video frame and notes the silent lead-in; 'padded_container' starts 0.000s at the beginning of "
+            "the prepended start padding."
+        ),
+    )
+
+
+def _dsp_grounding_inputs() -> list[IO.Input]:
+    return [
+        IO.Float.Input(
+            "speech_snr_db",
+            default=10.0,
+            min=3.0,
+            max=30.0,
+            step=0.5,
+            optional=True,
+            tooltip=(
+                "How much louder than background noise a voice must be (in decibels) to count as active speech. "
+                "Default 10.0 suits normal dialogue; lower values catch quiet whispers, while higher values ignore loud ambience."
+            ),
+        ),
+        IO.Int.Input(
+            "speech_merge_gap_ms",
+            default=120,
+            min=0,
+            max=2000,
+            step=10,
+            optional=True,
+            tooltip=(
+                "Longest brief pause (in milliseconds) bridged inside one continuous speech span. "
+                "Default 120 ms keeps natural word pauses together while separating distinct speaker turns."
+            ),
+        ),
+        IO.Float.Input(
+            "transient_prominence",
+            default=4.0,
+            min=1.5,
+            max=15.0,
+            step=0.5,
+            optional=True,
+            tooltip=(
+                "How sharply a sudden sound spike must stand out above surrounding audio to be marked as a sound event. "
+                "Default 4.0 catches clear hits and effects; lower values detect softer clicks, while higher values keep only sharp impacts."
+            ),
+        ),
+        IO.Int.Input(
+            "transient_min_gap_ms",
+            default=40,
+            min=10,
+            max=1000,
+            step=10,
+            optional=True,
+            tooltip=(
+                "Minimum time (in milliseconds) between two detected sound-effect hits. "
+                "Default 40 ms prevents one impact from registering twice; raise it to merge rapid bursts."
+            ),
+        ),
+        IO.Int.Input(
+            "max_events_per_min",
+            default=0,
+            min=0,
+            max=600,
+            step=1,
+            optional=True,
+            tooltip=(
+                "Maximum detected speech spans and sound hits included per minute in the reference timeline. "
+                "Default 0 means no limit so detected events are never dropped; set a positive cap to shorten very dense clips."
+            ),
+        ),
+    ]
+
+
+def _asr_grounding_inputs() -> list[IO.Input]:
+    return [
+        IO.Boolean.Input(
+            "asr_diarization",
+            default=False,
+            optional=True,
+            tooltip="Include speaker labels alongside word-by-word speech timestamps. Disabled by default; enable when distinguishing multiple speakers matters.",
+        ),
+    ]
+
+
+def _extract_timestamp_grounding_params(
+    timestamp_grounding: Any,
+    extra_kwargs: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Normalize ComfyUI V3 DynamicCombo dict payloads and flat or dot-prefixed kwargs into (raw_mode, params).
+
+    DynamicCombo passes ``timestamp_grounding`` as a dictionary containing the selected key under
+    ``"timestamp_grounding"`` plus only the active option's child inputs (or ``None`` when omitted on older workflows).
+    Direct Python callers may also pass ``timestamp_grounding`` as a mode string with optional flat keyword overrides.
+    """
+    params = dict(_GROUNDING_PARAM_DEFAULTS)
+    raw_mode: Any = "none"
+
+    if isinstance(timestamp_grounding, dict):
+        for raw_key, val in timestamp_grounding.items():
+            clean_key = str(raw_key).split(".")[-1]
+            if clean_key == "timestamp_grounding":
+                if val is not None:
+                    raw_mode = val
+            elif clean_key in params and val is not None:
+                params[clean_key] = val
+    elif timestamp_grounding is not None:
+        raw_mode = timestamp_grounding
+
+    if extra_kwargs:
+        for raw_key, val in extra_kwargs.items():
+            raw_key_str = str(raw_key)
+            if raw_key_str.startswith("audio_inputs."):
+                continue
+            clean_key = raw_key_str.split(".")[-1]
+            if clean_key == "timestamp_grounding":
+                if val is not None and timestamp_grounding is None:
+                    raw_mode = val
+            elif clean_key in params and val is not None:
+                params[clean_key] = val
+
+    return str(raw_mode), params
+
+
 class SSL_GeminiVideoConfig(IO.ComfyNode):
     GeminiVideoConfig = IO.Custom("GEMINI_VIDEO_CONFIG")
 
     @classmethod
     def define_schema(cls) -> IO.Schema:
+        grounding_options = [
+            IO.DynamicCombo.Option(key="none", inputs=[]),
+            IO.DynamicCombo.Option(
+                key="dsp_timeline",
+                inputs=[_clock_origin_input(), *_dsp_grounding_inputs()],
+            ),
+            IO.DynamicCombo.Option(
+                key="visual_hud",
+                inputs=[*_hud_grounding_inputs(), _clock_origin_input()],
+            ),
+            IO.DynamicCombo.Option(
+                key="hybrid_hud_and_dsp",
+                inputs=[*_hud_grounding_inputs(), _clock_origin_input(), *_dsp_grounding_inputs()],
+            ),
+            IO.DynamicCombo.Option(
+                key="hybrid_hud_dsp_and_asr",
+                inputs=[*_hud_grounding_inputs(), _clock_origin_input(), *_dsp_grounding_inputs(), *_asr_grounding_inputs()],
+            ),
+        ]
         return IO.Schema(
             node_id="SSL_GeminiVideoConfig",
             display_name="Configure Gemini Video Input",
             category="API/Gemini",
             inputs=[
-                IO.Video.Input("video"),
+                IO.Video.Input("video", tooltip="Native ComfyUI video input normalized to MP4/H.264 with embedded audio."),
                 IO.Int.Input("fps", default=1, min=1, max=24, step=1, tooltip="Frames per second sampled by Gemini for video understanding."),
                 IO.Boolean.Input("pad_at_start", default=False, tooltip="Prepend black video and silence for half one Gemini sampling interval."),
                 IO.Boolean.Input("duration_aware_padding", default=False, tooltip="Use the video's fractional-second duration, rounded down to native video frames, as the start padding duration."),
+                IO.DynamicCombo.Input(
+                    "timestamp_grounding",
+                    options=grounding_options,
+                    optional=True,
+                    tooltip=(
+                        "Sub-second timestamp grounding for dialogue and sounds, revealing only the settings used by the selected mode. "
+                        "'none' (default) sends raw video; 'dsp_timeline' attaches measured 10 ms speech and sound-event timestamps; "
+                        "'visual_hud' adds a millisecond clock and 1-second sliding audio-waveform bar on frames; "
+                        "'hybrid_hud_and_dsp' combines both so Gemini stops rounding to 0.5s or 1.0s; "
+                        "'hybrid_hud_dsp_and_asr' also adds word-by-word speech timestamps."
+                    ),
+                ),
             ],
-            outputs=[cls.GeminiVideoConfig.Output("video_config")],
+            outputs=[cls.GeminiVideoConfig.Output("video_config", tooltip="Configured video input and sub-second timestamp grounding options for Gemini nodes.")],
         )
 
     @classmethod
-    def execute(cls, video: IO.Video.Type, fps: int, pad_at_start: bool = False, duration_aware_padding: bool = False) -> IO.NodeOutput:
-        return IO.NodeOutput({
+    def execute(
+        cls,
+        video: IO.Video.Type,
+        fps: int,
+        pad_at_start: bool = False,
+        duration_aware_padding: bool = False,
+        timestamp_grounding: IO.DynamicCombo.Type | str | None = None,
+        **kwargs: Any,
+    ) -> IO.NodeOutput:
+        raw_mode, params = _extract_timestamp_grounding_params(timestamp_grounding, kwargs)
+        out: dict[str, Any] = {
             "video": video,
             "fps": int(fps),
             "pad_at_start": bool(pad_at_start),
             "duration_aware_padding": bool(duration_aware_padding),
-        })
+            "timestamp_grounding": _ts_grounding.normalize_video_grounding_mode(raw_mode),
+            "hud_placement": _ts_grounding.normalize_hud_placement(params["hud_placement"]),
+            "hud_downsample_to_fps": bool(params["hud_downsample_to_fps"]),
+            "clock_origin": _ts_grounding.normalize_clock_origin(params["clock_origin"]),
+            "speech_snr_db": float(params["speech_snr_db"]),
+            "speech_merge_gap_ms": int(params["speech_merge_gap_ms"]),
+            "transient_prominence": float(params["transient_prominence"]),
+            "transient_min_gap_ms": int(params["transient_min_gap_ms"]),
+            "max_events_per_min": max(0, int(params["max_events_per_min"])),
+            "asr_diarization": bool(params["asr_diarization"]),
+        }
+        return IO.NodeOutput(out)
 
 
 class SSL_GeminiAudioConfig(IO.ComfyNode):
@@ -244,10 +468,25 @@ class SSL_GeminiAudioConfig(IO.ComfyNode):
     def define_schema(cls) -> IO.Schema:
         audio_names = [f"audio_{index}" for index in range(1, 101)]
         audio_template = IO.Autogrow.TemplateNames(
-            IO.Audio.Input("audio_1", optional=True),
+            IO.Audio.Input("audio_1", optional=True, tooltip="Optional audio clip sent inline to Gemini in socket order."),
             names=audio_names,
             min=1,
         )
+        grounding_options = [
+            IO.DynamicCombo.Option(key="none", inputs=[]),
+            IO.DynamicCombo.Option(
+                key="dsp_timeline",
+                inputs=_dsp_grounding_inputs(),
+            ),
+            IO.DynamicCombo.Option(
+                key="asr_word_timestamps",
+                inputs=_asr_grounding_inputs(),
+            ),
+            IO.DynamicCombo.Option(
+                key="dsp_and_asr",
+                inputs=[*_dsp_grounding_inputs(), *_asr_grounding_inputs()],
+            ),
+        ]
         return IO.Schema(
             node_id="SSL_GeminiAudioConfig",
             display_name="Configure Gemini Audio Input",
@@ -262,19 +501,31 @@ class SSL_GeminiAudioConfig(IO.ComfyNode):
                 IO.Boolean.Input(
                     "audio_timestamp",
                     default=False,
-                    tooltip="Include audio_timestamp on GenerateContent requests (ignored by Interactions API).",
+                    tooltip="Include GenerateContent audio_timestamp on requests (supported by Gemini on audio-only requests; rejected by Gemini if video is also supplied; ignored by Interactions API).",
+                ),
+                IO.DynamicCombo.Input(
+                    "timestamp_grounding",
+                    options=grounding_options,
+                    optional=True,
+                    tooltip=(
+                        "Sub-second timestamp grounding for pure audio, revealing only the settings used by the selected mode. "
+                        "'none' (default) sends audio only; 'dsp_timeline' attaches measured 10 ms speech and sound-event timestamps; "
+                        "'asr_word_timestamps' adds word-by-word speech timestamps; "
+                        "'dsp_and_asr' combines both for dialogue and sound effects."
+                    ),
                 ),
                 IO.Autogrow.Input(
                     "audio_inputs",
                     template=audio_template,
                     optional=True,
                     tooltip=(
-                        "Ordered Gemini audio parts growing from audio_1 through audio_100. Sockets with lists or "
-                        "batched audio tensors are executed sequentially across batch turns."
+                        "Ordered Gemini audio parts growing from audio_1 through audio_100. Sockets receiving Python lists "
+                        "execute one item per sequential batch turn; clips inside a batched 3D audio tensor are sent together "
+                        "in socket order."
                     ),
                 ),
             ],
-            outputs=[cls.GeminiAudioConfig.Output("audio_config")],
+            outputs=[cls.GeminiAudioConfig.Output("audio_config", tooltip="Configured audio inputs and sub-second timestamp grounding options for Gemini nodes.")],
         )
 
     @classmethod
@@ -282,12 +533,36 @@ class SSL_GeminiAudioConfig(IO.ComfyNode):
         cls,
         format: str = "mp3",
         audio_timestamp: bool = False,
+        timestamp_grounding: IO.DynamicCombo.Type | str | None = None,
         audio_inputs: IO.Autogrow.Type | None = None,
+        **kwargs: Any,
     ) -> IO.NodeOutput:
+        raw_mode, params = _extract_timestamp_grounding_params(timestamp_grounding, kwargs)
+        normalized_audio_inputs: dict[str, Any] = {}
+        if isinstance(audio_inputs, dict):
+            for raw_key, val in audio_inputs.items():
+                normalized_audio_inputs[str(raw_key).split(".")[-1]] = val
+        for raw_key, val in kwargs.items():
+            raw_key_str = str(raw_key)
+            if raw_key_str.startswith("timestamp_grounding."):
+                continue
+            clean_key = raw_key_str.split(".")[-1]
+            if clean_key == "timestamp_grounding" or clean_key in _GROUNDING_PARAM_DEFAULTS:
+                continue
+            if (raw_key_str.startswith("audio_inputs.") or (clean_key.startswith("audio_") and clean_key[6:].isdigit())) and val is not None:
+                normalized_audio_inputs[clean_key] = val
+
         return IO.NodeOutput({
             "format": str(format or "mp3").lower(),
             "audio_timestamp": bool(audio_timestamp),
-            "audio_inputs": audio_inputs if audio_inputs is not None else {},
+            "timestamp_grounding": _ts_grounding.normalize_audio_grounding_mode(raw_mode),
+            "speech_snr_db": float(params["speech_snr_db"]),
+            "speech_merge_gap_ms": int(params["speech_merge_gap_ms"]),
+            "transient_prominence": float(params["transient_prominence"]),
+            "transient_min_gap_ms": int(params["transient_min_gap_ms"]),
+            "max_events_per_min": max(0, int(params["max_events_per_min"])),
+            "asr_diarization": bool(params["asr_diarization"]),
+            "audio_inputs": normalized_audio_inputs,
         })
 
 
@@ -301,6 +576,9 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
     _client_cache: dict = {}  # Maps client_key tuple -> genai.Client instance
     _context_cache: dict = {}
     _context_cache_lock = threading.Lock()
+    _transcription_cache: dict = {}
+    _transcription_cache_lock = threading.Lock()
+    TRANSCRIPTION_CACHE_MAXSIZE = 256
     GEMINI_3_7_FLASH = "gemini-3.7-flash"
     GEMINI_3_8_FLASH = "gemini-3.8-flash"
     GEMINI_4_ARGON = "gemini-4-argon"
@@ -555,25 +833,63 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         }
 
     @classmethod
-    def _serialize_video(cls, video: IO.Video.Type | None, fps: int | None = None,
-                         pad_at_start: bool = False, duration_aware_padding: bool = False):
+    def _serialize_video(
+        cls,
+        video: IO.Video.Type | None,
+        fps: int | None = None,
+        pad_at_start: bool = False,
+        duration_aware_padding: bool = False,
+        timestamp_hud: bool = False,
+        hud_placement: str = "top_letterbox",
+        hud_downsample_to_fps: bool = True,
+        clock_origin: str = "source_media",
+        return_grounding_meta: bool = False,
+    ):
         if video is None:
+            if return_grounding_meta:
+                return None, None, None, 0.0
             return None, None
 
         video_to_save = video
-        if pad_at_start:
-            if fps is None:
+        unpadded_audio_dict: dict[str, Any] | None = None
+        pad_offset_sec = 0.0
+        norm_origin = _ts_grounding.normalize_clock_origin(clock_origin)
+
+        if pad_at_start or timestamp_hud:
+            if pad_at_start and fps is None:
                 raise ValueError("Gemini video FPS is required when padding at start.")
             components = video.get_components()
+            unpadded_audio_dict = components.audio if isinstance(getattr(components, "audio", None), dict) else None
             native_frame_rate = components.frame_rate
             source_frame_rate = float(native_frame_rate)
             source_images = components.images
             source_frame_count = source_images.shape[0]
-            if duration_aware_padding:
+            if not pad_at_start:
+                padding_frame_count = 0
+                if hud_downsample_to_fps and fps is not None and float(fps) < source_frame_rate and source_frame_count > 1:
+                    source_duration = source_frame_count / source_frame_rate
+                    target_frame_rate = float(fps)
+                    target_frame_count = max(1, round(source_duration * target_frame_rate))
+                    source_indices = (
+                        torch.arange(target_frame_count, device=source_images.device, dtype=torch.float64)
+                        * source_frame_rate
+                        / target_frame_rate
+                    ).floor().long().clamp(max=source_frame_count - 1)
+                    resampled_images = source_images.index_select(0, source_indices)
+                    frame_indices = [int(i) for i in source_indices.detach().cpu().tolist()]
+                    frame_times = [idx_src / source_frame_rate for idx_src in frame_indices]
+                else:
+                    target_frame_rate = native_frame_rate
+                    resampled_images = source_images
+                    frame_indices = list(range(source_frame_count))
+                    frame_times = [j / source_frame_rate for j in range(source_frame_count)]
+            elif duration_aware_padding:
                 source_duration = video.get_duration()
                 target_frame_rate = native_frame_rate
                 padding_frame_count = int((source_duration % 1.0) * source_frame_rate)
                 resampled_images = source_images
+                frame_indices = list(range(source_frame_count))
+                frame_times = [j / source_frame_rate for j in range(source_frame_count)]
             else:
                 source_duration = source_frame_count / source_frame_rate
                 target_frame_rate = fps * 2
@@ -585,23 +901,52 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                     / target_frame_rate
                 ).floor().long().clamp(max=source_frame_count - 1)
                 resampled_images = source_images.index_select(0, source_indices)
-            black_frames = torch.zeros_like(resampled_images[:1]).expand(padding_frame_count, -1, -1, -1)
-            padded_images = torch.cat((black_frames, resampled_images), dim=0)
+                frame_indices = [int(i) for i in source_indices.detach().cpu().tolist()]
+                # Derive HUD timestamp from exact sampled source frame index so visual pixels and T= clock never skew
+                frame_times = [idx_src / source_frame_rate for idx_src in frame_indices]
 
-            padded_audio = components.audio
-            if padded_audio:
-                sample_rate = int(padded_audio["sample_rate"])
-                waveform = padded_audio["waveform"]
-                silence_samples = round(sample_rate * padding_frame_count / target_frame_rate)
-                silence = torch.zeros(
-                    (*waveform.shape[:-1], silence_samples),
-                    dtype=waveform.dtype,
-                    device=waveform.device,
+            if pad_at_start and float(target_frame_rate) > 0:
+                pad_offset_sec = float(padding_frame_count) / float(target_frame_rate)
+
+            if timestamp_hud:
+                hud_shift = pad_offset_sec if (pad_at_start and norm_origin == "padded_container") else 0.0
+                hud_times = [t + hud_shift for t in frame_times]
+                hud_env_audio = unpadded_audio_dict
+                if hud_shift > 0.0 and unpadded_audio_dict and "waveform" in unpadded_audio_dict:
+                    sr_env = int(unpadded_audio_dict["sample_rate"])
+                    wf_env = unpadded_audio_dict["waveform"]
+                    sil_n = round(sr_env * pad_offset_sec)
+                    sil_t = torch.zeros((*wf_env.shape[:-1], sil_n), dtype=wf_env.dtype, device=wf_env.device)
+                    hud_env_audio = {**unpadded_audio_dict, "waveform": torch.cat((sil_t, wf_env), dim=-1)}
+                env_1khz = _ts_grounding.compute_audio_envelope_1khz(hud_env_audio)
+                resampled_images = _ts_grounding.render_timestamp_hud(
+                    resampled_images,
+                    hud_times,
+                    frame_indices,
+                    env_1khz,
+                    placement=hud_placement,
                 )
-                padded_audio = {
-                    **padded_audio,
-                    "waveform": torch.cat((silence, waveform), dim=-1),
-                }
+
+            if pad_at_start:
+                black_frames = torch.zeros_like(resampled_images[:1]).expand(padding_frame_count, -1, -1, -1)
+                padded_images = torch.cat((black_frames, resampled_images), dim=0)
+                padded_audio = components.audio
+                if padded_audio:
+                    sample_rate = int(padded_audio["sample_rate"])
+                    waveform = padded_audio["waveform"]
+                    silence_samples = round(sample_rate * padding_frame_count / target_frame_rate)
+                    silence = torch.zeros(
+                        (*waveform.shape[:-1], silence_samples),
+                        dtype=waveform.dtype,
+                        device=waveform.device,
+                    )
+                    padded_audio = {
+                        **padded_audio,
+                        "waveform": torch.cat((silence, waveform), dim=-1),
+                    }
+            else:
+                padded_images = resampled_images
+                padded_audio = components.audio
 
             video_to_save = VideoFromComponents(
                 Types.VideoComponents(
@@ -622,6 +967,8 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         video_bytes = buffer.getvalue()
         if len(video_bytes) >= cls.VIDEO_INLINE_LIMIT_BYTES:
             raise ValueError("Gemini video input must be smaller than 100 MB after MP4/H.264 normalization.")
+        if return_grounding_meta:
+            return video_bytes, cls.VIDEO_MIME_TYPE, unpadded_audio_dict, pad_offset_sec
         return video_bytes, cls.VIDEO_MIME_TYPE
 
     @classmethod
@@ -632,14 +979,16 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             raise ValueError("Gemini audio_inputs must be a dictionary of audio sockets.")
 
         def audio_index(name):
-            match = re.fullmatch(r"audio_(\d+)", str(name))
+            bare_name = str(name).split(".")[-1]
+            match = re.fullmatch(r"audio_(\d+)", bare_name)
             return int(match.group(1)) if match else 101
 
         clips = []
         batch_counts = []
-        for socket_name, raw_audio in sorted(
-            audio_inputs.items(), key=lambda item: (audio_index(item[0]), str(item[0]))
+        for raw_socket_name, raw_audio in sorted(
+            audio_inputs.items(), key=lambda item: (audio_index(item[0]), str(item[0]).split(".")[-1])
         ):
+            socket_name = str(raw_socket_name).split(".")[-1]
             if raw_audio is None:
                 continue
             entries = raw_audio if isinstance(raw_audio, list) else [raw_audio]
@@ -743,6 +1092,292 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         return serialized, audio_timestamp
 
     @classmethod
+    def _decode_audio_from_mp4_bytes(cls, video_bytes: bytes | None, fallback_video_obj: Any = None) -> dict[str, Any] | None:
+        """Decode only the audio stream from serialized MP4 bytes via PyAV without decoding any RGB video frames.
+
+        Falls back to `fallback_video_obj.get_components().audio` only if `video_bytes` is synthetic/non-MP4
+        in unit-test mocks.
+        """
+        if video_bytes:
+            try:
+                container = av.open(BytesIO(video_bytes), mode="r")
+                try:
+                    if not container.streams.audio:
+                        return None
+                    astream = container.streams.audio[0]
+                    resampler = av.AudioResampler(format="fltp", rate=astream.rate or 48000)
+                    chunks: list[np.ndarray] = []
+                    out_sr = int(astream.rate or 48000)
+                    for frame in container.decode(astream):
+                        for rframe in resampler.resample(frame):
+                            arr = rframe.to_ndarray()
+                            if arr.ndim == 1:
+                                arr = arr[None, :]
+                            chunks.append(arr.astype(np.float32, copy=False))
+                            if rframe.sample_rate:
+                                out_sr = int(rframe.sample_rate)
+                    for rframe in resampler.resample(None):
+                        arr = rframe.to_ndarray()
+                        if arr.ndim == 1:
+                            arr = arr[None, :]
+                        chunks.append(arr.astype(np.float32, copy=False))
+                    if not chunks:
+                        return None
+                    waveform = torch.from_numpy(np.concatenate(chunks, axis=-1))
+                    return {"waveform": waveform, "sample_rate": out_sr}
+                finally:
+                    container.close()
+            except Exception:
+                pass
+        if fallback_video_obj is not None and hasattr(fallback_video_obj, "get_components"):
+            try:
+                comp = fallback_video_obj.get_components()
+                aud = getattr(comp, "audio", None)
+                if isinstance(aud, dict) and "waveform" in aud and int(aud.get("sample_rate", 0)) > 0:
+                    return aud
+            except Exception:
+                return None
+        return None
+
+    @classmethod
+    def _prepare_video_grounding_bundle(
+        cls,
+        *,
+        video_cfg: dict[str, Any] | None,
+        video_bytes: bytes | None,
+        unpadded_audio_dict: dict[str, Any] | None,
+        pad_offset_sec: float,
+        fallback_video_obj: Any = None,
+        is_active: bool = True,
+    ) -> dict[str, Any] | None:
+        if not is_active or video_bytes is None or not isinstance(video_cfg, dict):
+            return None
+        v_mode = _ts_grounding.normalize_video_grounding_mode(video_cfg.get("timestamp_grounding", "none"))
+        if v_mode == "none":
+            return None
+
+        hud_placement = _ts_grounding.normalize_hud_placement(video_cfg.get("hud_placement", "top_letterbox"))
+        clock_origin = _ts_grounding.normalize_clock_origin(video_cfg.get("clock_origin", "source_media"))
+        time_shift = pad_offset_sec if (pad_offset_sec > 0.0 and clock_origin == "padded_container") else 0.0
+        has_hud = _ts_grounding.video_mode_uses_hud(v_mode)
+
+        aud_dict = unpadded_audio_dict
+        if aud_dict is None and (_ts_grounding.video_mode_uses_dsp(v_mode) or _ts_grounding.video_mode_uses_asr(v_mode)):
+            aud_dict = cls._decode_audio_from_mp4_bytes(video_bytes, fallback_video_obj=fallback_video_obj)
+
+        dsp_anchors = None
+        if aud_dict is not None and _ts_grounding.video_mode_uses_dsp(v_mode):
+            dsp_anchors = _ts_grounding.extract_acoustic_anchors(
+                aud_dict["waveform"],
+                int(aud_dict["sample_rate"]),
+                time_offset_sec=time_shift,
+                speech_snr_db=float(video_cfg.get("speech_snr_db", 10.0)),
+                speech_merge_gap_ms=int(video_cfg.get("speech_merge_gap_ms", 120)),
+                transient_prominence=float(video_cfg.get("transient_prominence", 4.0)),
+                transient_min_gap_ms=int(video_cfg.get("transient_min_gap_ms", 40)),
+                max_events_per_min=int(video_cfg.get("max_events_per_min", 0)),
+            )
+
+        asr_flac_bytes = None
+        asr_flac_mime = None
+        asr_flac_hash = None
+        if aud_dict is not None and _ts_grounding.video_mode_uses_asr(v_mode):
+            mono_16k, sr_16k = _ts_grounding.downsample_waveform_mono_16k(
+                aud_dict["waveform"], int(aud_dict["sample_rate"])
+            )
+            asr_flac_bytes, asr_flac_mime = cls._encode_audio_clip(mono_16k, sr_16k, "flac")
+            if len(asr_flac_bytes) >= cls.AUDIO_INLINE_LIMIT_BYTES:
+                raise ValueError("Video audio track exceeds 100 MB inline limit for gemini-transcribe-1 word timestamps.")
+            asr_flac_hash = hashlib.sha256(asr_flac_bytes).hexdigest()
+
+        return {
+            "mode": v_mode,
+            "has_hud": has_hud,
+            "hud_placement": hud_placement,
+            "pad_offset_sec": pad_offset_sec,
+            "clock_origin": clock_origin,
+            "time_shift": time_shift,
+            "dsp_anchors": dsp_anchors,
+            "asr_flac_bytes": asr_flac_bytes,
+            "asr_flac_mime": asr_flac_mime,
+            "asr_flac_hash": asr_flac_hash,
+            "asr_diarization": bool(video_cfg.get("asr_diarization", False)),
+        }
+
+    @classmethod
+    def _prepare_audio_grounding_bundle(
+        cls,
+        *,
+        audio_cfg: dict[str, Any] | None,
+        audio_items: list[tuple[bytes, str]],
+        audio_hashes: tuple[str, ...],
+        audio_mime_types: tuple[str, ...],
+        is_active: bool = True,
+    ) -> dict[str, Any] | None:
+        if not is_active or not audio_items or not isinstance(audio_cfg, dict):
+            return None
+        a_mode = _ts_grounding.normalize_audio_grounding_mode(audio_cfg.get("timestamp_grounding", "none"))
+        if a_mode == "none":
+            return None
+
+        dsp_list: list[dict[str, Any]] = []
+        if _ts_grounding.audio_mode_uses_dsp(a_mode):
+            clips, _ = cls._ordered_audio_clips(audio_cfg.get("audio_inputs"))
+            for _, _, wf, sr in clips:
+                dsp_list.append(
+                    _ts_grounding.extract_acoustic_anchors(
+                        wf,
+                        sr,
+                        speech_snr_db=float(audio_cfg.get("speech_snr_db", 10.0)),
+                        speech_merge_gap_ms=int(audio_cfg.get("speech_merge_gap_ms", 120)),
+                        transient_prominence=float(audio_cfg.get("transient_prominence", 4.0)),
+                        transient_min_gap_ms=int(audio_cfg.get("transient_min_gap_ms", 40)),
+                        max_events_per_min=int(audio_cfg.get("max_events_per_min", 0)),
+                    )
+                )
+
+        return {
+            "mode": a_mode,
+            "dsp_anchors": dsp_list,
+            "audio_items": list(audio_items),
+            "audio_hashes": tuple(audio_hashes),
+            "audio_mime_types": tuple(audio_mime_types),
+            "asr_diarization": bool(audio_cfg.get("asr_diarization", False)),
+        }
+
+    @classmethod
+    def _run_cancellable_asr(
+        cls,
+        *,
+        client: Any,
+        client_key: Any,
+        clip_bytes: bytes,
+        clip_mime: str,
+        clip_hash: str,
+        timeout: float,
+        diarization: bool,
+        is_vertex: bool,
+        time_shift: float = 0.0,
+    ) -> list[dict[str, Any]]:
+        cls._check_interrupt()
+        t_key = (client_key, "gemini-transcribe-1", clip_hash, clip_mime, bool(diarization))
+        with cls._transcription_cache_lock:
+            cached_words = cls._transcription_cache.get(t_key)
+        if cached_words is None:
+            q: "queue.Queue[Tuple[str, Any]]" = queue.Queue()
+
+            def _worker():
+                try:
+                    words_raw = _ts_grounding.transcribe_audio_word_timestamps(
+                        client,
+                        clip_bytes,
+                        clip_mime,
+                        timeout_sec=timeout,
+                        diarization=diarization,
+                        is_vertex=is_vertex,
+                    )
+                    q.put(("ok", words_raw))
+                except Exception as exc:
+                    q.put(("err", exc))
+
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            try:
+                status, payload = cls._wait_for_result(q, float(timeout) + 5.0)
+            except comfy.model_management.InterruptProcessingException:
+                cls._abort_client_transport(client, client_key)
+                raise
+            except queue.Empty as exc:
+                cls._abort_client_transport(client, client_key)
+                raise TimeoutError(f"gemini-transcribe-1 timed out after {timeout} seconds.") from exc
+            if status == "err":
+                raise payload
+            cached_words = payload
+            with cls._transcription_cache_lock:
+                if len(cls._transcription_cache) >= cls.TRANSCRIPTION_CACHE_MAXSIZE:
+                    cls._transcription_cache.pop(next(iter(cls._transcription_cache)), None)
+                cls._transcription_cache[t_key] = cached_words
+
+        if time_shift == 0.0:
+            return cached_words
+        return [
+            {
+                **w,
+                "start": round(max(0.0, float(w["start"]) + time_shift), 3),
+                "end": round(max(0.0, float(w["end"]) + time_shift), 3),
+            }
+            for w in cached_words
+        ]
+
+    @classmethod
+    def _build_timestamp_grounding_text(
+        cls,
+        *,
+        client: Any,
+        client_key: Any,
+        timeout: float,
+        is_vertex: bool,
+        video_bundle: dict[str, Any] | None,
+        audio_bundle: dict[str, Any] | None,
+    ) -> str:
+        """Assemble grounding reference text from precomputed DSP bundles and cancellable `gemini-transcribe-1` ASR."""
+        if video_bundle is None and audio_bundle is None:
+            return ""
+
+        has_hud = bool(video_bundle and video_bundle.get("has_hud"))
+        hud_placement = str(video_bundle.get("hud_placement", "top_letterbox")) if video_bundle else "top_letterbox"
+        pad_offset_sec = float(video_bundle.get("pad_offset_sec", 0.0)) if video_bundle else 0.0
+        clock_origin = str(video_bundle.get("clock_origin", "source_media")) if video_bundle else "source_media"
+        video_dsp_anchors = video_bundle.get("dsp_anchors") if video_bundle else None
+        video_asr_words = None
+
+        if video_bundle and _ts_grounding.video_mode_uses_asr(video_bundle["mode"]):
+            v_bytes = video_bundle.get("asr_flac_bytes")
+            v_mime = video_bundle.get("asr_flac_mime")
+            v_hash = video_bundle.get("asr_flac_hash")
+            if v_bytes is not None and v_mime and v_hash:
+                video_asr_words = cls._run_cancellable_asr(
+                    client=client,
+                    client_key=client_key,
+                    clip_bytes=v_bytes,
+                    clip_mime=v_mime,
+                    clip_hash=v_hash,
+                    timeout=timeout,
+                    diarization=bool(video_bundle.get("asr_diarization", False)),
+                    is_vertex=is_vertex,
+                    time_shift=float(video_bundle.get("time_shift", 0.0)),
+                )
+
+        audio_dsp_anchors = audio_bundle.get("dsp_anchors") if audio_bundle else None
+        audio_asr_words: list[list[dict[str, Any]]] | None = None
+        if audio_bundle and _ts_grounding.audio_mode_uses_asr(audio_bundle["mode"]):
+            audio_asr_words = []
+            diar = bool(audio_bundle.get("asr_diarization", False))
+            for (clip_bytes, clip_mime), clip_hash in zip(audio_bundle["audio_items"], audio_bundle["audio_hashes"]):
+                words = cls._run_cancellable_asr(
+                    client=client,
+                    client_key=client_key,
+                    clip_bytes=clip_bytes,
+                    clip_mime=clip_mime,
+                    clip_hash=clip_hash,
+                    timeout=timeout,
+                    diarization=diar,
+                    is_vertex=is_vertex,
+                )
+                audio_asr_words.append(words)
+
+        return _ts_grounding.build_grounding_reference_text(
+            has_hud=has_hud,
+            hud_placement=hud_placement,
+            pad_offset_sec=pad_offset_sec,
+            clock_origin=clock_origin,
+            video_dsp_anchors=video_dsp_anchors,
+            audio_dsp_anchors=audio_dsp_anchors or None,
+            video_asr_words=video_asr_words,
+            audio_asr_words=audio_asr_words,
+        )
+
+    @classmethod
     def _resolve_gemini_3_7_thinking_level(cls, thinking_level, model_name=None):
         if thinking_level is None or thinking_level == "None":
             if model_name in (
@@ -844,7 +1479,8 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                                              retry_pattern="", max_retries=3, use_cache=False,
                                              cache_ttl_minutes=60, cache_seed=0, image_size="None", schema_identity=None,
                                              precomputed_image_hashes=None,
-                                             audio_hashes=(), audio_mime_types=(), audio_timestamp=False):
+                                             audio_hashes=(), audio_mime_types=(), audio_timestamp=False,
+                                             video_grounding="none", audio_grounding="none"):
 
         # 1. Hashing Images
         def get_tensor_hash(tensor):
@@ -945,6 +1581,10 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             int(max_retries),     # Include max retries in fingerprint
             schema_identity,
         )
+        v_fp = video_grounding if isinstance(video_grounding, tuple) else (str(video_grounding or "none"),)
+        a_fp = audio_grounding if isinstance(audio_grounding, tuple) else (str(audio_grounding or "none"),)
+        if v_fp != ("none",) or a_fp != ("none",):
+            fingerprint = (*fingerprint, v_fp, a_fp)
 
         cached = cls._cache.get(fingerprint)
         if use_seed and cached is not None:
@@ -1033,7 +1673,9 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
     @staticmethod
     def _build_context_cache_key(client_key, model, system_instruction, prompt,
                                  video_hash, video_mime_type, video_fps, image_hashes, media_resolution,
-                                 audio_hashes=(), audio_mime_types=()):
+                                 audio_hashes=(), audio_mime_types=(),
+                                 video_grounding=("none",), audio_grounding=("none",),
+                                 grounding_text_hash=""):
         key = (
             client_key,
             model,
@@ -1046,7 +1688,11 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             str(media_resolution),
         )
         if audio_hashes or audio_mime_types:
-            return (*key, tuple(audio_hashes), tuple(audio_mime_types))
+            key = (*key, tuple(audio_hashes), tuple(audio_mime_types))
+        v_fp = video_grounding if isinstance(video_grounding, tuple) else (str(video_grounding or "none"),)
+        a_fp = audio_grounding if isinstance(audio_grounding, tuple) else (str(audio_grounding or "none"),)
+        if v_fp != ("none",) or a_fp != ("none",) or grounding_text_hash:
+            key = (*key, v_fp, a_fp, str(grounding_text_hash))
         return key
 
     @staticmethod
@@ -1334,37 +1980,99 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 raise ValueError("Response format cannot be combined with image generation. Disable include_images.")
             schema_identity = json.dumps(response_schema, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             schema_snapshot = json.loads(schema_identity)
+        is_image_gen = bool(include_images and model in cls.IMAGE_MODELS)
+        video_input = video.get("video") if isinstance(video, dict) else None
+        raw_video_grounding = (
+            _ts_grounding.normalize_video_grounding_mode(video.get("timestamp_grounding", "none"))
+            if isinstance(video, dict) else "none"
+        )
+        video_bundle = None
+        eff_video_params: tuple[Any, ...] = ("none",)
         if precomputed_video is not None:
-            video_bytes, video_mime_type, video_hash, video_fps = precomputed_video
+            video_bytes, video_mime_type, video_hash, video_fps = precomputed_video[:4]
+            if len(precomputed_video) >= 5:
+                v_meta = precomputed_video[4]
+                if isinstance(v_meta, tuple):
+                    eff_video_params = v_meta if (video_bytes is not None and not is_image_gen) else ("none",)
+                else:
+                    m_norm = _ts_grounding.normalize_video_grounding_mode(v_meta)
+                    eff_video_params = (m_norm,) if (video_bytes is not None and not is_image_gen and m_norm != "none") else ("none",)
+            if len(precomputed_video) >= 6 and not is_image_gen:
+                video_bundle = precomputed_video[5]
         else:
-            video_input = video.get("video") if video is not None else None
             video_fps = int(video.get("fps", 1)) if video is not None else None
             video_pad_at_start = bool(video.get("pad_at_start", False)) if video is not None else False
             video_duration_aware_padding = bool(video.get("duration_aware_padding", False)) if video is not None else False
+            video_hud = _ts_grounding.video_mode_uses_hud(raw_video_grounding) and not is_image_gen
+            hud_placement = video.get("hud_placement", "top_letterbox") if isinstance(video, dict) else "top_letterbox"
+            hud_downsample = bool(video.get("hud_downsample_to_fps", True)) if isinstance(video, dict) else True
+            clock_origin = video.get("clock_origin", "source_media") if isinstance(video, dict) else "source_media"
             try:
-                video_bytes, video_mime_type = cls._serialize_video(
+                video_bytes, video_mime_type, unpadded_aud, pad_offset_sec = cls._serialize_video(
                     video_input,
                     video_fps,
                     video_pad_at_start,
                     video_duration_aware_padding,
+                    timestamp_hud=video_hud,
+                    hud_placement=hud_placement,
+                    hud_downsample_to_fps=hud_downsample,
+                    clock_origin=clock_origin,
+                    return_grounding_meta=True,
+                )
+                eff_video_params = _ts_grounding.effective_video_grounding_params(
+                    video if isinstance(video, dict) else None,
+                    is_active=(video_bytes is not None and not is_image_gen),
+                )
+                video_bundle = cls._prepare_video_grounding_bundle(
+                    video_cfg=video if isinstance(video, dict) else None,
+                    video_bytes=video_bytes,
+                    unpadded_audio_dict=unpadded_aud,
+                    pad_offset_sec=pad_offset_sec,
+                    fallback_video_obj=video_input,
+                    is_active=(video_bytes is not None and not is_image_gen),
                 )
             except Exception as e:
                 print(f"[ERROR] Error processing input video: {e}")
                 output_seed = cache_seed if use_cache and use_seed else seed if use_seed else 0
                 return IO.NodeOutput(f"Error processing input video: {e}", cls.generate_empty_image(), output_seed, "", "")
             video_hash = hashlib.sha256(video_bytes).hexdigest() if video_bytes is not None else None
+
+        audio_bundle = None
+        eff_audio_params: tuple[Any, ...] = ("none",)
         if precomputed_audio is not None:
-            audio_items, audio_hashes, audio_mime_types, raw_audio_timestamp = precomputed_audio
+            audio_items, audio_hashes, audio_mime_types, raw_audio_timestamp = precomputed_audio[:4]
+            if len(precomputed_audio) >= 5:
+                a_meta = precomputed_audio[4]
+                if isinstance(a_meta, tuple):
+                    eff_audio_params = a_meta if (bool(audio_items) and not is_image_gen) else ("none",)
+                else:
+                    a_norm = _ts_grounding.normalize_audio_grounding_mode(a_meta)
+                    eff_audio_params = (a_norm,) if (bool(audio_items) and not is_image_gen and a_norm != "none") else ("none",)
+            if len(precomputed_audio) >= 6 and not is_image_gen:
+                audio_bundle = precomputed_audio[5]
         else:
             try:
                 audio_items, raw_audio_timestamp = cls._serialize_audio(audio)
+                audio_hashes = tuple(hashlib.sha256(b).hexdigest() for b, _ in audio_items)
+                audio_mime_types = tuple(m for _, m in audio_items)
+                eff_audio_params = _ts_grounding.effective_audio_grounding_params(
+                    audio if isinstance(audio, dict) else None,
+                    is_active=(bool(audio_items) and not is_image_gen),
+                )
+                audio_bundle = cls._prepare_audio_grounding_bundle(
+                    audio_cfg=audio if isinstance(audio, dict) else None,
+                    audio_items=audio_items,
+                    audio_hashes=audio_hashes,
+                    audio_mime_types=audio_mime_types,
+                    is_active=(bool(audio_items) and not is_image_gen),
+                )
             except Exception as e:
                 print(f"[ERROR] Error processing input audio: {e}")
                 output_seed = cache_seed if use_cache and use_seed else seed if use_seed else 0
                 return IO.NodeOutput(f"Error processing input audio: {e}", cls.generate_empty_image(), output_seed, "", "")
-            audio_hashes = tuple(hashlib.sha256(b).hexdigest() for b, _ in audio_items)
-            audio_mime_types = tuple(m for _, m in audio_items)
-        eff_audio_timestamp = bool(raw_audio_timestamp and audio_items and not (include_images and model in cls.IMAGE_MODELS))
+
+        # Respect user's explicit audio_timestamp configuration without silent overrides
+        eff_audio_timestamp = bool(raw_audio_timestamp and audio_items and not is_image_gen)
         precomputed_image_hashes = prepared_images["image_hashes"] if prepared_images is not None else None
         fingerprint, cached = cls._compute_fingerprint_and_check_cache(
             config, prompt, system_instruction, model, temperature, top_p, top_k, max_output_tokens,
@@ -1380,6 +2088,8 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             audio_hashes=audio_hashes,
             audio_mime_types=audio_mime_types,
             audio_timestamp=eff_audio_timestamp,
+            video_grounding=eff_video_params,
+            audio_grounding=eff_audio_params,
         )
 
         if cached is not None:
@@ -1624,10 +2334,39 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 media_parts.append(
                     types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime_type)
                 )
+            try:
+                grounding_ref_text = cls._build_timestamp_grounding_text(
+                    client=client,
+                    client_key=client_key,
+                    timeout=timeout,
+                    is_vertex=is_vertex,
+                    video_bundle=video_bundle,
+                    audio_bundle=audio_bundle,
+                )
+            except comfy.model_management.InterruptProcessingException:
+                raise
+            except Exception as gr_err:
+                print(f"[ERROR] Timestamp grounding failed: {gr_err}")
+                return IO.NodeOutput(
+                    f"Error computing timestamp grounding: {gr_err}",
+                    cls.generate_empty_image(),
+                    actual_seed if actual_seed is not None else 0,
+                    "",
+                    "",
+                )
+            grounding_text_hash = ""
+            if grounding_ref_text:
+                grounding_bytes = grounding_ref_text.encode("utf-8")
+                context_inline_bytes += len(grounding_bytes)
+                grounding_text_hash = hashlib.sha256(grounding_bytes).hexdigest()
             if media_parts:
+                trailing_text_parts = []
+                if grounding_ref_text:
+                    trailing_text_parts.append(types.Part.from_text(text=grounding_ref_text))
+                trailing_text_parts.append(types.Part.from_text(text=padded_prompt))
                 contents = [
                     types.UserContent(
-                        parts=media_parts + [types.Part.from_text(text=padded_prompt)]
+                        parts=media_parts + trailing_text_parts
                     )
                 ]
             else:
@@ -1648,6 +2387,9 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 media_resolution,
                 audio_hashes=audio_hashes,
                 audio_mime_types=audio_mime_types,
+                video_grounding=eff_video_params,
+                audio_grounding=eff_audio_params,
+                grounding_text_hash=grounding_text_hash,
             )
 
             skip_context_cache = (
@@ -2181,6 +2923,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             except Exception:
                 prepared_images = None
 
+        batch_is_image_gen = bool(inc_imgs_val and model_val in cls.IMAGE_MODELS)
         precomputed_video = None
         if len(video_list) == 1 and video_list[0] is not None:
             try:
@@ -2189,19 +2932,53 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 v_fps = int(v0.get("fps", 1))
                 v_pad = bool(v0.get("pad_at_start", False))
                 v_dur = bool(v0.get("duration_aware_padding", False))
-                v_bytes, v_mime = cls._serialize_video(v_input, v_fps, v_pad, v_dur)
+                v_grounding = _ts_grounding.normalize_video_grounding_mode(v0.get("timestamp_grounding", "none"))
+                v_hud = _ts_grounding.video_mode_uses_hud(v_grounding) and not batch_is_image_gen
+                v_bytes, v_mime, v_unpadded_aud, v_pad_offset = cls._serialize_video(
+                    v_input,
+                    v_fps,
+                    v_pad,
+                    v_dur,
+                    timestamp_hud=v_hud,
+                    hud_placement=v0.get("hud_placement", "top_letterbox"),
+                    hud_downsample_to_fps=bool(v0.get("hud_downsample_to_fps", True)),
+                    clock_origin=v0.get("clock_origin", "source_media"),
+                    return_grounding_meta=True,
+                )
                 v_hash = hashlib.sha256(v_bytes).hexdigest() if v_bytes is not None else None
-                precomputed_video = (v_bytes, v_mime, v_hash, v_fps)
+                v_params = _ts_grounding.effective_video_grounding_params(
+                    v0, is_active=(v_bytes is not None and not batch_is_image_gen)
+                )
+                v_bundle = cls._prepare_video_grounding_bundle(
+                    video_cfg=v0,
+                    video_bytes=v_bytes,
+                    unpadded_audio_dict=v_unpadded_aud,
+                    pad_offset_sec=v_pad_offset,
+                    fallback_video_obj=v_input,
+                    is_active=(v_bytes is not None and not batch_is_image_gen),
+                )
+                precomputed_video = (v_bytes, v_mime, v_hash, v_fps, v_params, v_bundle)
             except Exception:
                 precomputed_video = None
 
         precomputed_audio = None
         if len(audio_list) == 1 and max_audio_inputs_len <= 1 and audio_list[0] is not None:
             try:
-                a_items, a_ts = cls._serialize_audio(audio_list[0])
+                a0 = audio_list[0]
+                a_items, a_ts = cls._serialize_audio(a0)
                 a_hashes = tuple(hashlib.sha256(b).hexdigest() for b, _ in a_items)
                 a_mimes = tuple(m for _, m in a_items)
-                precomputed_audio = (a_items, a_hashes, a_mimes, a_ts)
+                a_params = _ts_grounding.effective_audio_grounding_params(
+                    a0, is_active=(bool(a_items) and not batch_is_image_gen)
+                )
+                a_bundle = cls._prepare_audio_grounding_bundle(
+                    audio_cfg=a0,
+                    audio_items=a_items,
+                    audio_hashes=a_hashes,
+                    audio_mime_types=a_mimes,
+                    is_active=(bool(a_items) and not batch_is_image_gen),
+                )
+                precomputed_audio = (a_items, a_hashes, a_mimes, a_ts, a_params, a_bundle)
             except Exception:
                 precomputed_audio = None
 

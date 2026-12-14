@@ -933,7 +933,7 @@ def test_interactions_multimodal_audio_ordering_and_validation(mock_interactions
     output = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(
         **_execute_kwargs(
             image_inputs={"image_1": fake_img},
-            video={"video": FakeVideo(b"fake video"), "fps": 1},
+            video={"video": FakeVideo(b"fake video"), "fps": 12},
             audio=audio_cfg,
             prompt="Describe all media",
         )
@@ -942,10 +942,14 @@ def test_interactions_multimodal_audio_ordering_and_validation(mock_interactions
     assert output[0] == "Heard audio"
     items = mock_interactions_client.calls[0]["input"]
     assert [item["type"] for item in items] == ["image", "video", "audio", "audio", "text"]
+    assert items[1]["processing"] == {"type": "static", "fps": 12.0}
     assert items[2]["mime_type"] == "audio/mp3"
     assert items[3]["mime_type"] == "audio/mp3"
 
     from google.genai._gaos.types.interactions.audiocontent import AudioContent
+    from google.genai._gaos.types.interactions.videocontent import VideoContent
+    validated_video = VideoContent(**items[1])
+    assert validated_video.processing.fps == 12.0
     validated_audio = AudioContent(**items[2])
     assert base64.b64decode(validated_audio.data) == items[2]["data"].getvalue()
 
