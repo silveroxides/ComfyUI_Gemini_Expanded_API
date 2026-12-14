@@ -2340,6 +2340,67 @@ def test_audio_list_input_batches_turns_one_clip_per_turn(structured_client):
         assert len(audio_parts) == 1
 
 
+def test_video_list_input_batches_turns_one_video_per_turn(monkeypatch, structured_client):
+    vid_1 = SimpleNamespace(tag="video_1", audio=_make_audio(freq=220.0))
+    vid_2 = SimpleNamespace(tag="video_2", audio=_make_audio(freq=440.0))
+    serialize_calls = []
+
+    def fake_serialize_video(video_obj, *args, **kwargs):
+        serialize_calls.append(video_obj.tag)
+        payload = f"mp4-{video_obj.tag}".encode("utf-8")
+        if kwargs.get("return_grounding_meta"):
+            return payload, "video/mp4", video_obj.audio, 0.0
+        return payload, "video/mp4"
+
+    monkeypatch.setattr(gemini_nodes.SSL_GeminiTextPrompt, "_serialize_video", staticmethod(fake_serialize_video))
+
+    structured_client.calls.clear()
+    structured_client.responses = [[("final", "Mapped 1")], [("final", "Mapped 2")]]
+    gemini_nodes.SSL_GeminiTextPrompt._cache.clear()
+    cfg_1 = gemini_nodes.SSL_GeminiVideoConfig.execute(
+        video=vid_1,
+        fps=2,
+        timestamp_grounding={"timestamp_grounding": "dsp_timeline", "clock_origin": "source_media"},
+    )[0]
+    cfg_2 = gemini_nodes.SSL_GeminiVideoConfig.execute(
+        video=vid_2,
+        fps=2,
+        timestamp_grounding={"timestamp_grounding": "dsp_timeline", "clock_origin": "source_media"},
+    )[0]
+
+    args_mapped = _execute_kwargs(_config())
+    args_mapped["video"] = [cfg_1, cfg_2]
+    out_mapped = gemini_nodes.SSL_GeminiTextPrompt.execute(**args_mapped)
+
+    assert out_mapped[0] == ["Mapped 1", "Mapped 2"]
+    assert serialize_calls == ["video_1", "video_2"]
+    assert len(structured_client.calls) == 2
+    for idx, expected_bytes in enumerate((b"mp4-video_1", b"mp4-video_2")):
+        parts = structured_client.calls[idx]["contents"][0].parts
+        video_parts = [p for p in parts if getattr(p, "inline_data", None) and p.inline_data.mime_type == "video/mp4"]
+        assert len(video_parts) == 1
+        assert video_parts[0].inline_data.data == expected_bytes
+
+    serialize_calls.clear()
+    structured_client.calls.clear()
+    structured_client.responses = [[("final", "Inner 1")], [("final", "Inner 2")]]
+    gemini_nodes.SSL_GeminiTextPrompt._cache.clear()
+    inner_cfg = gemini_nodes.SSL_GeminiVideoConfig.execute(video=[vid_1, vid_2], fps=2)[0]
+
+    args_inner = _execute_kwargs(_config())
+    args_inner["video"] = inner_cfg
+    out_inner = gemini_nodes.SSL_GeminiTextPrompt.execute(**args_inner)
+
+    assert out_inner[0] == ["Inner 1", "Inner 2"]
+    assert serialize_calls == ["video_1", "video_2"]
+    assert len(structured_client.calls) == 2
+    for idx, expected_bytes in enumerate((b"mp4-video_1", b"mp4-video_2")):
+        parts = structured_client.calls[idx]["contents"][0].parts
+        video_parts = [p for p in parts if getattr(p, "inline_data", None) and p.inline_data.mime_type == "video/mp4"]
+        assert len(video_parts) == 1
+        assert video_parts[0].inline_data.data == expected_bytes
+
+
 def test_gemini_3_5_flash_thinking_config_and_cache_fingerprint(structured_client):
     args = _execute_kwargs(_config())
     args.update(

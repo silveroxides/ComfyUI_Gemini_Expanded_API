@@ -1021,13 +1021,16 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 image_inputs=image_inputs,
                 response_schema=response_schema,
             )
+            def _unwrap_single_slot(slot_val):
+                return slot_val[0] if isinstance(slot_val, list) and len(slot_val) == 1 else slot_val
+
             return IO.NodeOutput(
-                gen_output[0],  # text
-                gen_output[1],  # image
-                gen_output[2],  # final_actual_seed
-                gen_output[3],  # structured_output
-                gen_output[4],  # thoughts
-                "",             # interaction_id
+                _unwrap_single_slot(gen_output[0]),  # text
+                _unwrap_single_slot(gen_output[1]),  # image
+                _unwrap_single_slot(gen_output[2]),  # final_actual_seed
+                _unwrap_single_slot(gen_output[3]),  # structured_output
+                _unwrap_single_slot(gen_output[4]),  # thoughts
+                "",                                  # interaction_id
             )
 
         use_cache = bool(config.get("use_cache", False))
@@ -1859,6 +1862,11 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                     flat.append(int(item))
             return flat
 
+        def _get_video_input_len(video_arg):
+            if isinstance(video_arg, dict) and _is_list_arg(video_arg.get("video")):
+                return len(video_arg["video"])
+            return 0
+
         def _get_audio_inputs_len(audio_arg):
             if not isinstance(audio_arg, dict):
                 return 0
@@ -1869,6 +1877,9 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
 
         is_prompt_list = _is_list_arg(prompt)
         is_video_list = _is_list_arg(video)
+        video_list_probe = video if is_video_list else [video]
+        max_video_input_len = max((_get_video_input_len(v) for v in video_list_probe), default=0)
+        has_video_input_list = max_video_input_len > 1
         is_audio_list = _is_list_arg(audio)
         audio_list = audio if is_audio_list else [audio]
         max_audio_inputs_len = (
@@ -1886,18 +1897,30 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             else 0
         )
         is_image_list = max_image_list_len > 0
+        is_sys_inst_list = _is_list_arg(system_instruction) and len(system_instruction) > 1
+        is_schema_list = _is_list_arg(response_schema) and len(response_schema) > 1
+        is_prev_id_list = _is_list_arg(previous_interaction_id) and len(previous_interaction_id) > 1
 
         is_batch = (
             is_prompt_list
+            or is_sys_inst_list
+            or is_schema_list
             or is_video_list
+            or has_video_input_list
             or is_audio_list
             or is_seed_list
             or is_config_list
             or is_image_list
             or has_audio_inputs_list
+            or is_prev_id_list
         )
 
         if not is_batch:
+            single_video = video
+            if isinstance(single_video, dict) and _is_list_arg(single_video.get("video")):
+                inner_v = single_video["video"]
+                single_video = dict(single_video)
+                single_video["video"] = inner_v[0] if inner_v else None
             return cls._execute_single(
                 config=config, prompt=prompt, system_instruction=system_instruction, model=model,
                 temperature=temperature, top_p=top_p, top_k=top_k, max_output_tokens=max_output_tokens,
@@ -1909,7 +1932,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 timeout_fallback_text=timeout_fallback_text, image_size=image_size, store=store,
                 previous_interaction_id=previous_interaction_id,
                 engine=engine_val,
-                video=video, audio=audio, image_inputs=image_inputs, response_schema=response_schema,
+                video=single_video, audio=audio, image_inputs=image_inputs, response_schema=response_schema,
             )
 
         prompt_list = prompt if is_prompt_list else [prompt]
@@ -1919,12 +1942,16 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
 
         batch_count = max(
             len(prompt_list) if is_prompt_list else 1,
+            len(system_instruction) if is_sys_inst_list else 1,
+            len(response_schema) if is_schema_list else 1,
             len(video_list) if is_video_list else 1,
+            max_video_input_len if has_video_input_list else 1,
             len(audio_list) if is_audio_list else 1,
             max_audio_inputs_len if has_audio_inputs_list else 1,
             len(seed_list) if is_seed_list else 1,
             len(config_list) if is_config_list else 1,
             max_image_list_len if is_image_list else 1,
+            len(previous_interaction_id) if is_prev_id_list else 1,
         )
 
         def _get_aligned(val, idx, default=None):
@@ -1955,20 +1982,33 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
         timeout_fb_val = str(_unwrap_scalar(timeout_fallback_text, ""))
         img_size_val = str(_unwrap_scalar(image_size, "None"))
         store_val = cls._normalize_store_mode(_unwrap_scalar(store, "new"))
-        resp_schema_val = _unwrap_scalar(response_schema, None)
-        is_prev_id_list = _is_list_arg(previous_interaction_id) and len(previous_interaction_id) > 1
         base_seed = int(seed_list[0]) if (is_seed_list and len(seed_list) > 0) else int(_unwrap_scalar(seed, 0))
+        chain_across_batch = not is_prev_id_list and store_val in ("new", "manual", "custom")
         has_distinct_item_inputs = (
             (is_prompt_list and len(prompt_list) > 1)
+            or is_sys_inst_list
+            or is_schema_list
             or (is_video_list and len(video_list) > 1)
+            or has_video_input_list
             or (is_audio_list and len(audio_list) > 1)
             or (has_audio_inputs_list and max_audio_inputs_len > 1)
             or (max_image_list_len > 1)
+            or is_prev_id_list
         )
+        seen_item_sigs = {}
+
+        def _media_obj_sig(obj):
+            if obj is None or isinstance(obj, (str, int, float, bool, bytes)):
+                return ("val", obj)
+            return ("id", id(obj))
 
         def make_item_kwargs(idx, chained_prev_id="", prepared_imgs=None, precomp_vid=None, precomp_aud=None):
             p = prompt_list[min(idx, len(prompt_list) - 1)] if prompt_list else ""
             v = video_list[min(idx, len(video_list) - 1)] if video_list else None
+            if isinstance(v, dict) and _is_list_arg(v.get("video")):
+                inner_v = v["video"]
+                v = dict(v)
+                v["video"] = inner_v[min(idx, len(inner_v) - 1)] if inner_v else None
             a = audio_list[min(idx, len(audio_list) - 1)] if audio_list else None
             if has_audio_inputs_list and isinstance(a, dict) and isinstance(a.get("audio_inputs"), dict):
                 item_audio_inputs = {}
@@ -1990,24 +2030,52 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             else:
                 item_imgs = image_inputs
 
-            s = (base_seed + idx) if (base_seed != 0 and batch_count > 1) else base_seed
-            fp_seed = base_seed if has_distinct_item_inputs else s
-
             raw_cfg = _get_aligned(config_list, idx, config_val)
             item_cfg = dict(raw_cfg) if isinstance(raw_cfg, dict) else dict(config_val)
 
             sys_inst = _get_aligned(system_instruction, idx, "You are a helpful AI assistant.")
-            eff_store = (
-                "previous" if (store_val in ("new", "manual", "custom") and idx > 0)
-                else store_val
-            )
+            item_resp_schema = _get_aligned(response_schema, idx, None)
+            eff_store = "previous" if (chain_across_batch and idx > 0) else store_val
             if eff_store in ("manual", "custom"):
-                if is_prev_id_list or idx == 0:
-                    prev_id = str(_get_aligned(previous_interaction_id, idx, "") or "").strip()
-                else:
-                    prev_id = ""
+                prev_id = str(_get_aligned(previous_interaction_id, idx, "") or "").strip()
             else:
                 prev_id = ""
+            item_chained_prev_id = chained_prev_id if (chain_across_batch or store_val == "previous") else ""
+
+            if isinstance(v, dict):
+                vid_sig = (
+                    _media_obj_sig(v.get("video")),
+                    v.get("fps"),
+                    v.get("pad_at_start"),
+                    v.get("duration_aware_padding"),
+                    str(v.get("timestamp_grounding")),
+                    v.get("clock_origin"),
+                )
+            else:
+                vid_sig = _media_obj_sig(v)
+            if isinstance(a, dict):
+                ainp = a.get("audio_inputs")
+                if isinstance(ainp, dict):
+                    aud_sig = (
+                        tuple((str(k), _media_obj_sig(av)) for k, av in sorted(ainp.items())),
+                        str(a.get("timestamp_grounding")),
+                    )
+                else:
+                    aud_sig = _media_obj_sig(a)
+            else:
+                aud_sig = _media_obj_sig(a)
+            if isinstance(item_imgs, dict):
+                img_sig = tuple((str(k), _media_obj_sig(iv)) for k, iv in sorted(item_imgs.items()))
+            else:
+                img_sig = _media_obj_sig(item_imgs)
+            cfg_sig = json.dumps(item_cfg, sort_keys=True, default=str)
+
+            schema_sig = json.dumps(item_resp_schema, sort_keys=True, default=str) if item_resp_schema is not None else None
+            item_sig = (str(p), str(sys_inst), schema_sig, cfg_sig, vid_sig, aud_sig, img_sig, eff_store, prev_id, item_chained_prev_id)
+            is_duplicate_item = seen_item_sigs.setdefault(item_sig, idx) != idx
+
+            s = (base_seed + idx) if (base_seed != 0 and batch_count > 1) else base_seed
+            fp_seed = base_seed if (has_distinct_item_inputs and not is_duplicate_item) else s
 
             return {
                 "config": item_cfg,
@@ -2041,11 +2109,11 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 "video": v,
                 "audio": a,
                 "image_inputs": item_imgs,
-                "response_schema": resp_schema_val,
+                "response_schema": item_resp_schema,
                 "prepared_images": prepared_imgs,
                 "precomputed_video": precomp_vid,
                 "precomputed_audio": precomp_aud,
-                "chained_previous_id": chained_prev_id,
+                "chained_previous_id": item_chained_prev_id,
                 "fingerprint_seed": fp_seed,
             }
 
@@ -2069,9 +2137,13 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 prepared_images = None
 
         precomputed_video = None
-        if len(video_list) == 1 and video_list[0] is not None and model_val not in cls.IMAGE_MODELS:
+        if len(video_list) == 1 and not has_video_input_list and video_list[0] is not None and model_val not in cls.IMAGE_MODELS:
             try:
                 v0 = video_list[0]
+                if isinstance(v0, dict) and _is_list_arg(v0.get("video")):
+                    inner_v0 = v0["video"]
+                    v0 = dict(v0)
+                    v0["video"] = inner_v0[0] if inner_v0 else None
                 v_input = v0.get("video")
                 v_fps = int(v0.get("fps", 1))
                 v_pad = bool(v0.get("pad_at_start", False))
@@ -2121,8 +2193,10 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             except Exception:
                 precomputed_audio = None
 
-        c_alias = str(_get_aligned(previous_interaction_id, 0, "") or "").strip() if store_val == "custom" else ""
+        c_alias = str(_get_aligned(previous_interaction_id, 0, "") or "").strip() if (store_val == "custom" and not is_prev_id_list) else ""
         initial_bound_id = GeminiInteractionsStoreManager.get_named_interaction_id(c_alias) if c_alias else ""
+        custom_alias_first_id = {}
+        custom_alias_last_id = {}
         batch_results = []
         chained_interaction_id = ""
         for idx in range(batch_count):
@@ -2137,15 +2211,29 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 )
             )
             batch_results.append(item_res)
-            if store_val != "disabled" and item_res[5]:
+            if (chain_across_batch or store_val == "previous") and store_val != "disabled" and item_res[5]:
                 chained_interaction_id = str(item_res[5]).strip()
+            if store_val == "custom" and is_prev_id_list and item_res[5]:
+                item_alias = str(_get_aligned(previous_interaction_id, idx, "") or "").strip()
+                out_id = str(item_res[5]).strip()
+                if item_alias and out_id:
+                    if item_alias not in custom_alias_first_id:
+                        custom_alias_first_id[item_alias] = out_id
+                    custom_alias_last_id[item_alias] = out_id
+                    if out_id != GeminiInteractionsStoreManager.get_named_interaction_id(item_alias):
+                        GeminiInteractionsStoreManager.set_named_interaction_id(item_alias, out_id, model_val)
 
-        if store_val == "custom" and c_alias and chained_interaction_id:
-            if chained_interaction_id != initial_bound_id:
-                GeminiInteractionsStoreManager.set_named_interaction_id(c_alias, chained_interaction_id, model_val)
-            if use_seed_val and batch_results:
-                first_id = str(batch_results[0][5] or "").strip()
-                cls._rebind_custom_cache_head(c_alias, first_id, chained_interaction_id)
+        if store_val == "custom":
+            if is_prev_id_list:
+                if use_seed_val:
+                    for item_alias, last_id in custom_alias_last_id.items():
+                        cls._rebind_custom_cache_head(item_alias, custom_alias_first_id.get(item_alias, ""), last_id)
+            elif c_alias and chained_interaction_id:
+                if chained_interaction_id != initial_bound_id:
+                    GeminiInteractionsStoreManager.set_named_interaction_id(c_alias, chained_interaction_id, model_val)
+                if use_seed_val and batch_results:
+                    first_id = str(batch_results[0][5] or "").strip()
+                    cls._rebind_custom_cache_head(c_alias, first_id, chained_interaction_id)
 
         return IO.NodeOutput(
             [r[0] for r in batch_results],

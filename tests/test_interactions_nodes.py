@@ -818,20 +818,116 @@ def test_interactions_batch_seeds(mock_interactions_client):
     assert len(mock_interactions_client.calls) == 2
 
 
-def test_interactions_batch_videos(mock_interactions_client):
+def test_interactions_batch_videos(mock_interactions_client, monkeypatch):
+    import inspect
+    import sys
+
+    vid_1 = object()
+    vid_2 = object()
+    payload_map = {
+        id(vid_1): b"fake-mp4-video-1",
+        id(vid_2): b"fake-mp4-video-2",
+    }
+
+    def _fake_serialize_video(video_obj, *args, **kwargs):
+        raw = payload_map.get(id(video_obj)) if video_obj is not None else None
+        res = (raw, "video/mp4")
+        if kwargs.get("return_grounding_meta"):
+            return (*res, None, 0.0)
+        return res
+
+    def _extract_video_bytes(call_dict):
+        out = []
+        for it in call_dict.get("input", []):
+            if isinstance(it, dict) and it.get("type") == "video":
+                data = it.get("data")
+                out.append(data.getvalue() if hasattr(data, "getvalue") else data)
+        return out
+
+    gemini_mod = sys.modules[interactions_nodes.SSL_GeminiTextPrompt.__module__]
+    monkeypatch.setattr(
+        interactions_nodes.SSL_GeminiInteractionsTextPrompt,
+        "_serialize_video",
+        staticmethod(_fake_serialize_video),
+    )
+    monkeypatch.setattr(
+        interactions_nodes.SSL_GeminiTextPrompt,
+        "_serialize_video",
+        staticmethod(_fake_serialize_video),
+    )
+
     mock_interactions_client.responses = [
-        {"text": "VidResp 1", "id": "iv1"},
-        {"text": "VidResp 2", "id": "iv2"},
+        {"text": '{"clip": "VidResp 1"}', "id": "iv1"},
+        {"text": '{"clip": "VidResp 2"}', "id": "iv2"},
     ]
+    schema_1 = {"type": "object", "properties": {"clip": {"type": "string", "description": "seg1_15.792s"}}}
+    schema_2 = {"type": "object", "properties": {"clip": {"type": "string", "description": "seg2_15.083s"}}}
     args = _execute_kwargs(
         prompt="Describe video",
-        video=[{"video": None, "fps": 1}, {"video": None, "fps": 1}],
+        store="new",
+        video=[{"video": vid_1, "fps": 1}, {"video": vid_2, "fps": 1}],
+        response_schema=[schema_1, schema_2],
     )
     output = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)
 
     assert isinstance(output[0], list)
-    assert output[0] == ["VidResp 1", "VidResp 2"]
+    assert output[0] == ['{"clip": "VidResp 1"}', '{"clip": "VidResp 2"}']
+    assert output[5] == ["iv1", "iv2"]
     assert len(mock_interactions_client.calls) == 2
+    assert "previous_interaction_id" not in mock_interactions_client.calls[0]
+    assert mock_interactions_client.calls[1]["previous_interaction_id"] == "iv1"
+    assert _extract_video_bytes(mock_interactions_client.calls[0]) == [b"fake-mp4-video-1"]
+    assert _extract_video_bytes(mock_interactions_client.calls[1]) == [b"fake-mp4-video-2"]
+    assert "seg1_15.792s" in str(mock_interactions_client.calls[0].get("response_format"))
+    assert "seg2_15.083s" in str(mock_interactions_client.calls[1].get("response_format"))
+
+    video_cfg_cls = gemini_mod.SSL_GeminiVideoConfig
+    vcfg_kwargs = {}
+    for inp in video_cfg_cls.define_schema().inputs:
+        if inp.id == "video":
+            continue
+        default_val = getattr(inp, "default", None)
+        if default_val is None and getattr(inp, "options", None):
+            default_val = inp.options[0]
+        vcfg_kwargs[inp.id] = default_val
+    sig = inspect.signature(video_cfg_cls.execute)
+    if not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+        vcfg_kwargs = {k: v for k, v in vcfg_kwargs.items() if k in sig.parameters}
+    nested_video_cfg = video_cfg_cls.execute(video=[vid_1, vid_2], **vcfg_kwargs)[0]
+
+    mock_interactions_client.calls.clear()
+    mock_interactions_client.responses = [
+        {"text": "NestedVid 1", "id": "niv1"},
+        {"text": "NestedVid 2", "id": "niv2"},
+    ]
+    nested_args = _execute_kwargs(
+        prompt="Describe nested video",
+        store="new",
+        video=nested_video_cfg,
+    )
+    nested_out = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**nested_args)
+    assert nested_out[0] == ["NestedVid 1", "NestedVid 2"]
+    assert len(mock_interactions_client.calls) == 2
+    assert "previous_interaction_id" not in mock_interactions_client.calls[0]
+    assert mock_interactions_client.calls[1]["previous_interaction_id"] == "niv1"
+    assert _extract_video_bytes(mock_interactions_client.calls[0]) == [b"fake-mp4-video-1"]
+    assert _extract_video_bytes(mock_interactions_client.calls[1]) == [b"fake-mp4-video-2"]
+
+    mock_interactions_client.calls.clear()
+    mock_interactions_client.responses = [
+        {"text": "Manual 1", "id": "m1"},
+        {"text": "Manual 2", "id": "m2"},
+    ]
+    manual_args = _execute_kwargs(
+        prompt="Follow up",
+        store="manual",
+        previous_interaction_id=["prev_a", "prev_b"],
+    )
+    manual_out = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**manual_args)
+    assert manual_out[0] == ["Manual 1", "Manual 2"]
+    assert len(mock_interactions_client.calls) == 2
+    assert mock_interactions_client.calls[0]["previous_interaction_id"] == "prev_a"
+    assert mock_interactions_client.calls[1]["previous_interaction_id"] == "prev_b"
 
 
 def test_interactions_gemini_4_carbon_and_hydrogen_schema_and_limits():

@@ -2735,8 +2735,17 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 return 0
             return max((len(v) for v in ainputs.values() if _is_list_arg(v)), default=0)
 
+        def _get_video_input_len(video_arg):
+            if not isinstance(video_arg, dict):
+                return 0
+            vin = video_arg.get("video")
+            return len(vin) if _is_list_arg(vin) else 0
+
         is_prompt_list = _is_list_arg(prompt)
         is_video_list = _is_list_arg(video)
+        video_list_probe = video if is_video_list else [video]
+        max_video_input_len = max((_get_video_input_len(v) for v in video_list_probe), default=0)
+        has_video_input_list = max_video_input_len > 1
         is_audio_list = _is_list_arg(audio)
         audio_list = audio if is_audio_list else [audio]
         max_audio_inputs_len = (
@@ -2754,10 +2763,15 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             else 0
         )
         is_image_list = max_image_list_len > 0
+        is_sys_inst_list = _is_list_arg(system_instruction) and len(system_instruction) > 1
+        is_schema_list = _is_list_arg(response_schema) and len(response_schema) > 1
 
         is_batch = (
             is_prompt_list
+            or is_sys_inst_list
+            or is_schema_list
             or is_video_list
+            or has_video_input_list
             or is_audio_list
             or is_seed_list
             or is_config_list
@@ -2766,6 +2780,9 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         )
 
         if not is_batch:
+            if isinstance(video, dict) and _is_list_arg(video.get("video")) and len(video["video"]) <= 1:
+                video = dict(video)
+                video["video"] = video["video"][0] if video["video"] else None
             return cls._execute_single(
                 config=config, prompt=prompt, system_instruction=system_instruction, model=model,
                 temperature=temperature, top_p=top_p, top_k=top_k, max_output_tokens=max_output_tokens,
@@ -2785,7 +2802,10 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
 
         batch_count = max(
             len(prompt_list) if is_prompt_list else 1,
+            len(system_instruction) if is_sys_inst_list else 1,
+            len(response_schema) if is_schema_list else 1,
             len(video_list) if is_video_list else 1,
+            max_video_input_len if has_video_input_list else 1,
             len(audio_list) if is_audio_list else 1,
             max_audio_inputs_len if has_audio_inputs_list else 1,
             len(seed_list) if is_seed_list else 1,
@@ -2827,19 +2847,26 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         max_retries_val = int(_unwrap_scalar(max_retries, 3))
         timeout_fb_val = str(_unwrap_scalar(timeout_fallback_text, ""))
         img_size_val = str(_unwrap_scalar(image_size, "None"))
-        resp_schema_val = _unwrap_scalar(response_schema, None)
         base_seed = int(seed_list[0]) if (is_seed_list and len(seed_list) > 0) else int(_unwrap_scalar(seed, 0))
         has_distinct_item_inputs = (
             (is_prompt_list and len(prompt_list) > 1)
+            or is_sys_inst_list
+            or is_schema_list
             or (is_video_list and len(video_list) > 1)
+            or has_video_input_list
             or (is_audio_list and len(audio_list) > 1)
             or (has_audio_inputs_list and max_audio_inputs_len > 1)
             or (max_image_list_len > 1)
         )
+        seen_item_sigs = {}
 
         def make_item_kwargs(idx, prepared_imgs=None, precomp_vid=None, precomp_aud=None):
             p = prompt_list[min(idx, len(prompt_list) - 1)] if prompt_list else ""
             v = video_list[min(idx, len(video_list) - 1)] if video_list else None
+            if isinstance(v, dict) and _is_list_arg(v.get("video")):
+                v = dict(v)
+                inner_v = v["video"]
+                v["video"] = inner_v[min(idx, len(inner_v) - 1)] if inner_v else None
             a = audio_list[min(idx, len(audio_list) - 1)] if audio_list else None
             if has_audio_inputs_list and isinstance(a, dict) and isinstance(a.get("audio_inputs"), dict):
                 item_audio_inputs = {}
@@ -2861,13 +2888,39 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             else:
                 item_imgs = image_inputs
 
-            s = (base_seed + idx) if (base_seed != 0 and batch_count > 1) else base_seed
-            fp_seed = base_seed if has_distinct_item_inputs else s
-
             raw_cfg = _get_aligned(config_list, idx, config_val)
             item_cfg = dict(raw_cfg) if isinstance(raw_cfg, dict) else dict(config_val)
 
             sys_inst = _get_aligned(system_instruction, idx, "You are a helpful AI assistant.")
+            item_resp_schema = _get_aligned(response_schema, idx, None)
+            schema_sig = json.dumps(item_resp_schema, sort_keys=True, default=str) if item_resp_schema is not None else None
+
+            item_sig = (
+                p,
+                (
+                    id(v.get("video")),
+                    v.get("fps"),
+                    v.get("pad_at_start"),
+                    v.get("duration_aware_padding"),
+                    str(v.get("timestamp_grounding")),
+                    v.get("clock_origin"),
+                )
+                if isinstance(v, dict)
+                else id(v),
+                tuple((k, id(val)) for k, val in sorted(a["audio_inputs"].items()))
+                if isinstance(a, dict) and isinstance(a.get("audio_inputs"), dict)
+                else id(a),
+                tuple((k, id(val)) for k, val in sorted(item_imgs.items()))
+                if isinstance(item_imgs, dict)
+                else id(item_imgs),
+                id(raw_cfg),
+                sys_inst,
+                schema_sig,
+            )
+            is_duplicate_item = seen_item_sigs.setdefault(item_sig, idx) != idx
+
+            s = (base_seed + idx) if (base_seed != 0 and batch_count > 1) else base_seed
+            fp_seed = base_seed if (has_distinct_item_inputs and not is_duplicate_item) else s
 
             return {
                 "config": item_cfg,
@@ -2898,7 +2951,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 "video": v,
                 "audio": a,
                 "image_inputs": item_imgs,
-                "response_schema": resp_schema_val,
+                "response_schema": item_resp_schema,
                 "prepared_images": prepared_imgs,
                 "precomputed_video": precomp_vid,
                 "precomputed_audio": precomp_aud,
@@ -2925,9 +2978,12 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
 
         batch_is_image_gen = bool(inc_imgs_val and model_val in cls.IMAGE_MODELS)
         precomputed_video = None
-        if len(video_list) == 1 and video_list[0] is not None:
+        if len(video_list) == 1 and not has_video_input_list and video_list[0] is not None:
             try:
                 v0 = video_list[0]
+                if isinstance(v0, dict) and _is_list_arg(v0.get("video")):
+                    v0 = dict(v0)
+                    v0["video"] = v0["video"][0] if v0["video"] else None
                 v_input = v0.get("video")
                 v_fps = int(v0.get("fps", 1))
                 v_pad = bool(v0.get("pad_at_start", False))
