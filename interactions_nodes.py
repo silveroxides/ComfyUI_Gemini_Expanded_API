@@ -391,7 +391,12 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 IO.Int.Input("max_output_tokens", default=8192, min=1, max=1048576, step=1),
                 IO.Boolean.Input("include_images", default=False),
                 IO.Combo.Input("aspect_ratio", options=["None", "1:1", "9:16", "16:9", "3:4", "4:3", "3:2", "2:3", "5:4", "4:5", "21:9", "1:8", "8:1", "1:4", "4:1"], default="None"),
-                IO.Combo.Input("bypass_mode", options=["None", "system_instruction", "prompt", "both"], default="None"),
+                IO.Combo.Input(
+                    "bypass_mode",
+                    options=["None", "system_instruction", "prompt", "both", "system_continuity", "user_continuity"],
+                    default="None",
+                    tooltip="Joiner-padding or continuity routing mode: 'system_continuity' regex-pads previous turn response and routes it into system_instruction; 'user_continuity' regex-pads it and keeps it in the user prompt; other modes pass raw continuity in the user prompt so implicit caching on system_instruction stays intact.",
+                ),
                 IO.Int.Input("thinking_budget", default=0, min=-1, max=24576, step=1, tooltip="Ignored in Interactions API. Use thinking_level instead."),
                 IO.Boolean.Input("use_proxy", default=False),
                 IO.String.Input("proxy_host", default="127.0.0.1"),

@@ -681,7 +681,12 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 IO.Int.Input("max_output_tokens", default=8192, min=1, max=1048576, step=1),
                 IO.Boolean.Input("include_images", default=False),
                 IO.Combo.Input("aspect_ratio", options=["None", "1:1", "9:16", "16:9", "3:4", "4:3", "3:2", "2:3", "5:4", "4:5", "21:9"], default="None"),
-                IO.Combo.Input("bypass_mode", options=["None", "system_instruction", "prompt", "both"], default="None"),
+                IO.Combo.Input(
+                    "bypass_mode",
+                    options=["None", "system_instruction", "prompt", "both", "system_continuity", "user_continuity"],
+                    default="None",
+                    tooltip="Joiner-padding or continuity routing mode: 'system_continuity' regex-pads previous turn response and routes it into system_instruction; 'user_continuity' regex-pads it and keeps it in the user prompt; other modes pass raw continuity in the user prompt so implicit caching on system_instruction stays intact.",
+                ),
                 IO.Int.Input("thinking_budget", default=0, min=-1, max=24576, step=1, tooltip="0 disables thinking mode, -1 will activate it as default dynamic thinking and anything above 0 sets specific budget"),
                 IO.Boolean.Input("use_proxy", default=False),
                 IO.String.Input("proxy_host", default="127.0.0.1"),
@@ -725,6 +730,15 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 IO.String.Output("thoughts", display_name="Thoughts", is_output_list=True),
             ]
         )
+
+    @classmethod
+    def _format_continuity_text(cls, text: str) -> str:
+        if not text:
+            return ""
+        text = re.sub(r"([^\s])$", r"\1  ", text, flags=re.MULTILINE)
+        text = re.sub(r"\s", "\u3000", text)
+        text = re.sub(r"(\n)", "\u3000\\1\u3000", text)
+        return text
 
     @classmethod
     def _pad_text_with_joiners(cls, text: str) -> str:
@@ -2888,13 +2902,19 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
 
         def make_item_kwargs(idx, prev_turn_text="", prepared_imgs=None, precomp_vid=None, precomp_aud=None):
             p = prompt_list[min(idx, len(prompt_list) - 1)] if prompt_list else ""
+            continuity_block = ""
             if chain_turns_val and prev_turn_text:
-                p = (
-                    "[Previous Turn Response (for continuity only — do NOT copy its duration, timestamps, or segment structure; analyze the new media and target duration independently)]:\n"
-                    f"{prev_turn_text}\n\n"
-                    "[Current Turn Request]:\n"
-                    f"{p}"
+                formatted_prev = (
+                    cls._format_continuity_text(prev_turn_text)
+                    if bypass_val in ("system_continuity", "user_continuity")
+                    else prev_turn_text
                 )
+                continuity_block = (
+                    "[Previous Turn Response (for continuity only — do NOT copy its duration, timestamps, or segment structure; analyze the new media and target duration independently)]:\n"
+                    f"{formatted_prev}"
+                )
+                if bypass_val != "system_continuity":
+                    p = f"{continuity_block}\n\n[Current Turn Request]:\n{p}"
             v = video_list[min(idx, len(video_list) - 1)] if video_list else None
             if isinstance(v, dict) and _is_list_arg(v.get("video")):
                 v = dict(v)
@@ -2925,6 +2945,8 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             item_cfg = dict(raw_cfg) if isinstance(raw_cfg, dict) else dict(config_val)
 
             sys_inst = _get_aligned(system_instruction, idx, "You are a helpful AI assistant.")
+            if continuity_block and bypass_val == "system_continuity":
+                sys_inst = f"{sys_inst}\n\n{continuity_block}" if sys_inst else continuity_block
             item_resp_schema = _get_aligned(response_schema, idx, None)
             schema_sig = json.dumps(item_resp_schema, sort_keys=True, default=str) if item_resp_schema is not None else None
 
