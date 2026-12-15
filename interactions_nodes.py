@@ -1802,6 +1802,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
 
         # Top-level routing to GenerateContent engine
         if engine_val == "generate_content" or model_val in cls.IMAGE_MODELS:
+            store_val = cls._normalize_store_mode(_unwrap_scalar(store, "new"))
             print(f"[INFO] Routing to GenerateContent engine (SSL_GeminiTextPrompt) [engine={engine_val}, model={model_val}].")
             gen_output = SSL_GeminiTextPrompt.execute(
                 config=cls._adapt_config_for_generate_content(config),
@@ -1833,6 +1834,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 audio=audio,
                 image_inputs=image_inputs,
                 response_schema=response_schema,
+                chain_list_turns=(store_val in ("new", "previous", "custom")),
             )
             is_out_list = isinstance(gen_output[0], list)
             interaction_id_out = [""] * len(gen_output[0]) if is_out_list else ""

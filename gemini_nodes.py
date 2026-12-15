@@ -678,6 +678,12 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 IO.Int.Input("max_retries", default=3, min=0, max=10, step=1, tooltip="Maximum number of retry attempts when pattern matches. 0 disables retry."),
                 IO.String.Input("timeout_fallback_text", default="", optional=True, multiline=True, tooltip="Text returned when the Gemini request times out. Leave empty to return the standard timeout message."),
                 IO.Combo.Input("image_size", options=["None", "512", "1K", "2K", "4K"], default="None", optional=True, tooltip="Generated image resolution. Gemini 3.1 Flash Lite Image supports only 1K; 512 is supported only by Gemini 3.1 Flash Image."),
+                IO.Boolean.Input(
+                    "chain_list_turns",
+                    default=False,
+                    optional=True,
+                    tooltip="When executing a list of inputs, pass the previous turn's response text as continuity context into the next turn.",
+                ),
                 cls.GeminiVideoConfig.Input("video", optional=True, tooltip="Optional configured Gemini video input with embedded audio and sampling FPS."),
                 cls.GeminiAudioConfig.Input("audio", optional=True, tooltip="Optional configured Gemini audio inputs."),
                 cls.ResponseSchema.Input("response_schema", display_name="Response format", optional=True,
@@ -2705,7 +2711,8 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 video: GeminiVideoConfig.Type | None = None,
                 audio: GeminiAudioConfig.Type | None = None,
                 image_inputs: IO.Autogrow.Type | None = None,
-                response_schema: ResponseSchema.Type | None = None) -> IO.NodeOutput:
+                response_schema: ResponseSchema.Type | None = None,
+                chain_list_turns: bool = False) -> IO.NodeOutput:
 
         def _is_list_arg(val):
             return isinstance(val, list) and not isinstance(val, (str, bytes, dict))
@@ -2858,10 +2865,18 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             or (has_audio_inputs_list and max_audio_inputs_len > 1)
             or (max_image_list_len > 1)
         )
+        chain_turns_val = bool(_unwrap_scalar(chain_list_turns, False))
         seen_item_sigs = {}
 
-        def make_item_kwargs(idx, prepared_imgs=None, precomp_vid=None, precomp_aud=None):
+        def make_item_kwargs(idx, prev_turn_text="", prepared_imgs=None, precomp_vid=None, precomp_aud=None):
             p = prompt_list[min(idx, len(prompt_list) - 1)] if prompt_list else ""
+            if chain_turns_val and prev_turn_text:
+                p = (
+                    "[Previous Turn Response (for continuity only — do NOT copy its duration, timestamps, or segment structure; analyze the new media and target duration independently)]:\n"
+                    f"{prev_turn_text}\n\n"
+                    "[Current Turn Request]:\n"
+                    f"{p}"
+                )
             v = video_list[min(idx, len(video_list) - 1)] if video_list else None
             if isinstance(v, dict) and _is_list_arg(v.get("video")):
                 v = dict(v)
@@ -3039,18 +3054,23 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 precomputed_audio = None
 
         batch_results = []
+        prev_turn_text = ""
         for idx in range(batch_count):
             cls._check_interrupt()
-            batch_results.append(
-                cls._execute_single(
-                    **make_item_kwargs(
-                        idx,
-                        prepared_imgs=prepared_images,
-                        precomp_vid=precomputed_video,
-                        precomp_aud=precomputed_audio,
-                    )
+            item_res = cls._execute_single(
+                **make_item_kwargs(
+                    idx,
+                    prev_turn_text=prev_turn_text,
+                    prepared_imgs=prepared_images,
+                    precomp_vid=precomputed_video,
+                    precomp_aud=precomputed_audio,
                 )
             )
+            batch_results.append(item_res)
+            if chain_turns_val:
+                cand_text = str(item_res[0] or "").strip()
+                if cand_text and not cand_text.startswith(("API call/processing error", "Gemini client initialization failed", "Request cancelled")):
+                    prev_turn_text = cand_text
 
         return IO.NodeOutput(
             [r[0] for r in batch_results],
