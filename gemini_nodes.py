@@ -410,6 +410,7 @@ class SSL_GeminiVideoConfig(IO.ComfyNode):
             node_id="SSL_GeminiVideoConfig",
             display_name="Configure Gemini Video Input",
             category="API/Gemini",
+            is_input_list=True,
             inputs=[
                 IO.Video.Input("video", tooltip="Native ComfyUI video input normalized to MP4/H.264 with embedded audio."),
                 IO.Int.Input("fps", default=1, min=1, max=24, step=1, tooltip="Frames per second sampled by Gemini for video understanding."),
@@ -428,7 +429,7 @@ class SSL_GeminiVideoConfig(IO.ComfyNode):
                     ),
                 ),
             ],
-            outputs=[cls.GeminiVideoConfig.Output("video_config", tooltip="Configured video input and sub-second timestamp grounding options for Gemini nodes.")],
+            outputs=[cls.GeminiVideoConfig.Output("video_config", is_output_list=True, tooltip="Configured video input and sub-second timestamp grounding options for Gemini nodes.")],
         )
 
     @classmethod
@@ -441,24 +442,41 @@ class SSL_GeminiVideoConfig(IO.ComfyNode):
         timestamp_grounding: IO.DynamicCombo.Type | str | None = None,
         **kwargs: Any,
     ) -> IO.NodeOutput:
-        raw_mode, params = _extract_timestamp_grounding_params(timestamp_grounding, kwargs)
-        out: dict[str, Any] = {
-            "video": video,
-            "fps": int(fps),
-            "pad_at_start": bool(pad_at_start),
-            "duration_aware_padding": bool(duration_aware_padding),
-            "timestamp_grounding": _ts_grounding.normalize_video_grounding_mode(raw_mode),
-            "hud_placement": _ts_grounding.normalize_hud_placement(params["hud_placement"]),
-            "hud_downsample_to_fps": bool(params["hud_downsample_to_fps"]),
-            "clock_origin": _ts_grounding.normalize_clock_origin(params["clock_origin"]),
-            "speech_snr_db": float(params["speech_snr_db"]),
-            "speech_merge_gap_ms": int(params["speech_merge_gap_ms"]),
-            "transient_prominence": float(params["transient_prominence"]),
-            "transient_min_gap_ms": int(params["transient_min_gap_ms"]),
-            "max_events_per_min": max(0, int(params["max_events_per_min"])),
-            "asr_diarization": bool(params["asr_diarization"]),
-        }
-        return IO.NodeOutput(out)
+        def _at(val: Any, idx: int, default: Any = None) -> Any:
+            if isinstance(val, list):
+                if not val:
+                    return default
+                return val[min(idx, len(val) - 1)]
+            return val if val is not None else default
+
+        def _build_one(vid_item: Any, idx: int) -> dict[str, Any]:
+            item_kwargs = {k: _at(v, idx) for k, v in kwargs.items()}
+            ts_val = _at(timestamp_grounding, idx)
+            if isinstance(ts_val, dict):
+                ts_val = {k: _at(v, idx) for k, v in ts_val.items()}
+            raw_mode, params = _extract_timestamp_grounding_params(ts_val, item_kwargs)
+            raw_mode = _at(raw_mode, idx, "none")
+            params = {k: _at(v, idx) for k, v in params.items()}
+            return {
+                "video": vid_item,
+                "fps": int(_at(fps, idx, 1)),
+                "pad_at_start": bool(_at(pad_at_start, idx, False)),
+                "duration_aware_padding": bool(_at(duration_aware_padding, idx, False)),
+                "timestamp_grounding": _ts_grounding.normalize_video_grounding_mode(raw_mode),
+                "hud_placement": _ts_grounding.normalize_hud_placement(params["hud_placement"]),
+                "hud_downsample_to_fps": bool(params["hud_downsample_to_fps"]),
+                "clock_origin": _ts_grounding.normalize_clock_origin(params["clock_origin"]),
+                "speech_snr_db": float(params["speech_snr_db"]),
+                "speech_merge_gap_ms": int(params["speech_merge_gap_ms"]),
+                "transient_prominence": float(params["transient_prominence"]),
+                "transient_min_gap_ms": int(params["transient_min_gap_ms"]),
+                "max_events_per_min": max(0, int(params["max_events_per_min"])),
+                "asr_diarization": bool(params["asr_diarization"]),
+            }
+
+        if isinstance(video, list):
+            return IO.NodeOutput([_build_one(v, idx) for idx, v in enumerate(video)])
+        return IO.NodeOutput(_build_one(video, 0))
 
 
 class SSL_GeminiAudioConfig(IO.ComfyNode):
