@@ -4,32 +4,24 @@ import uuid
 import re
 import torch
 import numpy as np
-import cv2
 from PIL import Image
 from io import BytesIO
 import base64
 import folder_paths  # type: ignore[reportMissingImports]
 import comfy.model_management  # type: ignore[reportMissingImports]
-from comfy_api.latest import ComfyExtension, UI, IO, Types, VideoFromComponents  # type: ignore[reportMissingImports]
+from comfy_api.latest import IO  # type: ignore[reportMissingImports]
 from google import genai
-from google.genai import errors, types
+from google.genai import types
 import time
-import traceback
 import threading
 import queue
-import sys
-import subprocess
-import random
 import hashlib
 import warnings
 from typing import Any, Tuple
 from datetime import datetime
 
 from .gemini_nodes import (
-    GetKeyAPI,
-    SSL_GeminiAPIKeyConfig,
-    SSL_GeminiVideoConfig,
-    SSL_GeminiAudioConfig,
+    SSL_GeminiAudioConfig,  # noqa: F401
     SSL_GeminiTextPrompt,
 )
 try:
@@ -1279,10 +1271,10 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                                 location=env_loc,
                                 http_options=http_options,
                             )
-                            print(f"[INFO] Created new genai.Client (vertexai_env)")
+                            print("[INFO] Created new genai.Client (vertexai_env)")
                             is_new_client = True
                         else:
-                            print(f"[INFO] Reusing cached genai.Client (vertexai_env)")
+                            print("[INFO] Reusing cached genai.Client (vertexai_env)")
                             is_new_client = False
                         client = cls._client_cache[client_key]
 
@@ -1315,10 +1307,10 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                             api_key=api_key,
                             http_options=http_options,
                         )
-                        print(f"[INFO] Created new genai.Client (vertexai_express)")
+                        print("[INFO] Created new genai.Client (vertexai_express)")
                         is_new_client = True
                     else:
-                        print(f"[INFO] Reusing cached genai.Client (vertexai_express)")
+                        print("[INFO] Reusing cached genai.Client (vertexai_express)")
                         is_new_client = False
                     client = cls._client_cache[client_key]
 
@@ -1331,10 +1323,10 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                             api_key=api_key,
                             http_options=http_options,
                         )
-                        print(f"[INFO] Created new genai.Client (standard)")
+                        print("[INFO] Created new genai.Client (standard)")
                         is_new_client = True
                     else:
-                        print(f"[INFO] Reusing cached genai.Client (standard)")
+                        print("[INFO] Reusing cached genai.Client (standard)")
                         is_new_client = False
                     client = cls._client_cache[client_key]
 
@@ -1406,13 +1398,23 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 if media_resolution and media_resolution != "unspecified":
                     v_item["resolution"] = media_resolution.lower()
                 media_items.append(v_item)
+                print(
+                    f"[INFO] Attached video part to Interactions request: "
+                    f"bytes={len(video_bytes)}, mime={video_mime_type}, fps={video_fps}, "
+                    f"media_resolution={media_resolution}"
+                )
 
-            for audio_bytes, audio_mime_type in audio_items:
-                media_items.append({
-                    "type": "audio",
-                    "data": BytesIO(audio_bytes),
-                    "mime_type": audio_mime_type,
-                })
+            if audio_items:
+                for audio_bytes, audio_mime_type in audio_items:
+                    media_items.append({
+                        "type": "audio",
+                        "data": BytesIO(audio_bytes),
+                        "mime_type": audio_mime_type,
+                    })
+                print(
+                    f"[INFO] Attached {len(audio_items)} audio part(s) to Interactions request: "
+                    f"total_bytes={sum(len(b) for b, _ in audio_items)}"
+                )
 
             try:
                 grounding_ref_text = SSL_GeminiTextPrompt._build_timestamp_grounding_text(
@@ -1440,6 +1442,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 trailing_items = []
                 if grounding_ref_text:
                     trailing_items.append({"type": "text", "text": grounding_ref_text})
+                    print(f"[INFO] Attached timestamp grounding part to Interactions request: chars={len(grounding_ref_text)}")
                 trailing_items.append(text_item)
                 input_contents = [*media_items, *trailing_items]
             else:

@@ -5,20 +5,16 @@ import re
 import torch
 import numpy as np
 import av
-import cv2
 from PIL import Image
 from io import BytesIO
 import folder_paths  # type: ignore[reportMissingImports]
 import comfy.model_management  # type: ignore[reportMissingImports]
-from comfy_api.latest import ComfyExtension, UI, IO, Types, VideoFromComponents  # type: ignore[reportMissingImports]
+from comfy_api.latest import IO, Types, VideoFromComponents  # type: ignore[reportMissingImports]
 from google import genai
 from google.genai import errors, types
 import time
-import traceback
 import threading
 import queue
-import sys
-import subprocess
 import random
 import hashlib
 import warnings
@@ -457,7 +453,7 @@ class SSL_GeminiVideoConfig(IO.ComfyNode):
             raw_mode, params = _extract_timestamp_grounding_params(ts_val, item_kwargs)
             raw_mode = _at(raw_mode, idx, "none")
             params = {k: _at(v, idx) for k, v in params.items()}
-            return {
+            cfg = {
                 "video": vid_item,
                 "fps": int(_at(fps, idx, 1)),
                 "pad_at_start": bool(_at(pad_at_start, idx, False)),
@@ -473,7 +469,16 @@ class SSL_GeminiVideoConfig(IO.ComfyNode):
                 "max_events_per_min": max(0, int(params["max_events_per_min"])),
                 "asr_diarization": bool(params["asr_diarization"]),
             }
+            print(
+                f"[INFO] Video config (turn {idx + 1}/{total_turns}): fps={cfg['fps']}, "
+                f"pad_at_start={cfg['pad_at_start']}, duration_aware_padding={cfg['duration_aware_padding']}, "
+                f"timestamp_grounding={cfg['timestamp_grounding']}, hud_placement={cfg['hud_placement']}, "
+                f"hud_downsample_to_fps={cfg['hud_downsample_to_fps']}, clock_origin={cfg['clock_origin']}, "
+                f"asr_diarization={cfg['asr_diarization']}"
+            )
+            return cfg
 
+        total_turns = len(video) if isinstance(video, list) else 1
         if isinstance(video, list):
             return IO.NodeOutput([_build_one(v, idx) for idx, v in enumerate(video)])
         return IO.NodeOutput(_build_one(video, 0))
@@ -570,7 +575,7 @@ class SSL_GeminiAudioConfig(IO.ComfyNode):
             if (raw_key_str.startswith("audio_inputs.") or (clean_key.startswith("audio_") and clean_key[6:].isdigit())) and val is not None:
                 normalized_audio_inputs[clean_key] = val
 
-        return IO.NodeOutput({
+        result_cfg = {
             "format": str(format or "mp3").lower(),
             "audio_timestamp": bool(audio_timestamp),
             "timestamp_grounding": _ts_grounding.normalize_audio_grounding_mode(raw_mode),
@@ -581,7 +586,14 @@ class SSL_GeminiAudioConfig(IO.ComfyNode):
             "max_events_per_min": max(0, int(params["max_events_per_min"])),
             "asr_diarization": bool(params["asr_diarization"]),
             "audio_inputs": normalized_audio_inputs,
-        })
+        }
+        connected_count = sum(1 for v in normalized_audio_inputs.values() if v is not None)
+        print(
+            f"[INFO] Audio config: format={result_cfg['format']}, audio_timestamp={result_cfg['audio_timestamp']}, "
+            f"timestamp_grounding={result_cfg['timestamp_grounding']}, asr_diarization={result_cfg['asr_diarization']}, "
+            f"connected_inputs={connected_count}"
+        )
+        return IO.NodeOutput(result_cfg)
 
 
 class SSL_GeminiTextPrompt(IO.ComfyNode):
@@ -892,6 +904,10 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         unpadded_audio_dict: dict[str, Any] | None = None
         pad_offset_sec = 0.0
         norm_origin = _ts_grounding.normalize_clock_origin(clock_origin)
+        print(
+            f"[INFO] Serializing video: fps={fps}, pad_at_start={pad_at_start}, "
+            f"duration_aware_padding={duration_aware_padding}, timestamp_hud={timestamp_hud}"
+        )
 
         if pad_at_start or timestamp_hud:
             if pad_at_start and fps is None:
@@ -1005,6 +1021,18 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         video_bytes = buffer.getvalue()
         if len(video_bytes) >= cls.VIDEO_INLINE_LIMIT_BYTES:
             raise ValueError("Gemini video input must be smaller than 100 MB after MP4/H.264 normalization.")
+        if pad_at_start or timestamp_hud:
+            print(
+                f"[INFO] Serialized video: frames={int(padded_images.shape[0])}, "
+                f"fps={float(target_frame_rate):.3f}, pad_frames={padding_frame_count} "
+                f"(+{pad_offset_sec:.3f}s), hud_rendered={bool(timestamp_hud)}, "
+                f"bytes={len(video_bytes)}"
+            )
+        else:
+            print(
+                f"[INFO] Serialized video (passthrough): fps={fps}, pad_frames=0, "
+                f"hud_rendered=False, bytes={len(video_bytes)}"
+            )
         if return_grounding_meta:
             return video_bytes, cls.VIDEO_MIME_TYPE, unpadded_audio_dict, pad_offset_sec
         return video_bytes, cls.VIDEO_MIME_TYPE
@@ -1118,15 +1146,22 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
 
         serialized = []
         total_bytes = 0
-        for _, _, waveform, sample_rate in clips:
+        for socket_name, clip_idx, waveform, sample_rate in clips:
             audio_bytes, mime_type = cls._encode_audio_clip(waveform, sample_rate, audio_format)
             total_bytes += len(audio_bytes)
             if total_bytes >= cls.AUDIO_INLINE_LIMIT_BYTES:
                 raise ValueError("Gemini audio input must be smaller than 100 MB after normalization.")
+            print(
+                f"[INFO] Serialized audio clip {socket_name}[{clip_idx}]: "
+                f"format={audio_format}, audio_timestamp={audio_timestamp}, bytes={len(audio_bytes)}"
+            )
             serialized.append((audio_bytes, mime_type))
 
         batch_summary = ", ".join(f"{name}={count}" for name, count in batch_counts)
-        print(f"[INFO] Prepared Gemini audio inputs ({audio_format}): {batch_summary}, total={len(serialized)}")
+        print(
+            f"[INFO] Prepared Gemini audio inputs ({audio_format}, audio_timestamp={audio_timestamp}): "
+            f"{batch_summary}, total={len(serialized)}, total_bytes={total_bytes}"
+        )
         return serialized, audio_timestamp
 
     @classmethod
@@ -1189,9 +1224,12 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         is_active: bool = True,
     ) -> dict[str, Any] | None:
         if not is_active or video_bytes is None or not isinstance(video_cfg, dict):
+            if video_bytes is not None and isinstance(video_cfg, dict) and not is_active:
+                print("[INFO] Video grounding bundle skipped (inactive for current mode).")
             return None
         v_mode = _ts_grounding.normalize_video_grounding_mode(video_cfg.get("timestamp_grounding", "none"))
         if v_mode == "none":
+            print("[INFO] Video grounding bundle skipped (timestamp_grounding=none).")
             return None
 
         hud_placement = _ts_grounding.normalize_hud_placement(video_cfg.get("hud_placement", "top_letterbox"))
@@ -1228,6 +1266,12 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 raise ValueError("Video audio track exceeds 100 MB inline limit for gemini-transcribe-1 word timestamps.")
             asr_flac_hash = hashlib.sha256(asr_flac_bytes).hexdigest()
 
+        v_anchors_count = sum(len(v) for v in dsp_anchors.values() if isinstance(v, list)) if isinstance(dsp_anchors, dict) else 0
+        print(
+            f"[INFO] Prepared video grounding bundle: mode={v_mode}, has_hud={has_hud}, "
+            f"acoustic_anchors={v_anchors_count}, has_asr_audio={asr_flac_bytes is not None}, "
+            f"asr_diarization={bool(video_cfg.get('asr_diarization', False))}"
+        )
         return {
             "mode": v_mode,
             "has_hud": has_hud,
@@ -1253,9 +1297,12 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         is_active: bool = True,
     ) -> dict[str, Any] | None:
         if not is_active or not audio_items or not isinstance(audio_cfg, dict):
+            if audio_items and isinstance(audio_cfg, dict) and not is_active:
+                print("[INFO] Audio grounding bundle skipped (inactive for current mode).")
             return None
         a_mode = _ts_grounding.normalize_audio_grounding_mode(audio_cfg.get("timestamp_grounding", "none"))
         if a_mode == "none":
+            print("[INFO] Audio grounding bundle skipped (timestamp_grounding=none).")
             return None
 
         dsp_list: list[dict[str, Any]] = []
@@ -1274,6 +1321,15 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                     )
                 )
 
+        a_anchors_count = sum(
+            sum(len(v) for v in d.values() if isinstance(v, list))
+            for d in dsp_list
+            if isinstance(d, dict)
+        )
+        print(
+            f"[INFO] Prepared audio grounding bundle: mode={a_mode}, audio_clips={len(audio_items)}, "
+            f"acoustic_anchors={a_anchors_count}, asr_diarization={bool(audio_cfg.get('asr_diarization', False))}"
+        )
         return {
             "mode": a_mode,
             "dsp_anchors": dsp_list,
@@ -1404,7 +1460,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 )
                 audio_asr_words.append(words)
 
-        return _ts_grounding.build_grounding_reference_text(
+        ref_text = _ts_grounding.build_grounding_reference_text(
             has_hud=has_hud,
             hud_placement=hud_placement,
             pad_offset_sec=pad_offset_sec,
@@ -1414,6 +1470,13 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
             video_asr_words=video_asr_words,
             audio_asr_words=audio_asr_words,
         )
+        v_asr_count = len(video_asr_words) if video_asr_words is not None else 0
+        a_asr_count = sum(len(w) for w in audio_asr_words) if audio_asr_words is not None else 0
+        print(
+            f"[INFO] Built timestamp grounding reference: chars={len(ref_text)}, "
+            f"video_asr_words={v_asr_count}, audio_asr_words={a_asr_count}"
+        )
+        return ref_text
 
     @classmethod
     def _resolve_gemini_3_7_thinking_level(cls, thinking_level, model_name=None):
@@ -2221,10 +2284,10 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                                 location=env_loc,
                                 http_options=http_options,
                             )
-                            print(f"[INFO] Created new genai.Client (vertexai_env)")
+                            print("[INFO] Created new genai.Client (vertexai_env)")
                             is_new_client = True
                         else:
-                            print(f"[INFO] Reusing cached genai.Client (vertexai_env)")
+                            print("[INFO] Reusing cached genai.Client (vertexai_env)")
                             is_new_client = False
                         client = cls._client_cache[client_key]
 
@@ -2257,10 +2320,10 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                             api_key=api_key,
                             http_options=http_options,
                         )
-                        print(f"[INFO] Created new genai.Client (vertexai_express)")
+                        print("[INFO] Created new genai.Client (vertexai_express)")
                         is_new_client = True
                     else:
-                        print(f"[INFO] Reusing cached genai.Client (vertexai_express)")
+                        print("[INFO] Reusing cached genai.Client (vertexai_express)")
                         is_new_client = False
                     client = cls._client_cache[client_key]
 
@@ -2273,10 +2336,10 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                             api_key=api_key,
                             http_options=http_options,
                         )
-                        print(f"[INFO] Created new genai.Client (standard)")
+                        print("[INFO] Created new genai.Client (standard)")
                         is_new_client = True
                     else:
-                        print(f"[INFO] Reusing cached genai.Client (standard)")
+                        print("[INFO] Reusing cached genai.Client (standard)")
                         is_new_client = False
                     client = cls._client_cache[client_key]
 
@@ -2368,9 +2431,19 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                     video_part = types.Part.from_bytes(data=video_bytes, mime_type=video_mime_type)
                 video_part.video_metadata = types.VideoMetadata(fps=video_fps)
                 media_parts.append(video_part)
-            for audio_bytes, audio_mime_type in audio_items:
-                media_parts.append(
-                    types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime_type)
+                print(
+                    f"[INFO] Attached video part to GenerateContent request: "
+                    f"bytes={len(video_bytes)}, mime={video_mime_type}, fps={video_fps}, "
+                    f"media_resolution={media_resolution}"
+                )
+            if audio_items:
+                for audio_bytes, audio_mime_type in audio_items:
+                    media_parts.append(
+                        types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime_type)
+                    )
+                print(
+                    f"[INFO] Attached {len(audio_items)} audio part(s) to GenerateContent request: "
+                    f"total_bytes={sum(len(b) for b, _ in audio_items)}"
                 )
             try:
                 grounding_ref_text = cls._build_timestamp_grounding_text(
@@ -2401,6 +2474,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 trailing_text_parts = []
                 if grounding_ref_text:
                     trailing_text_parts.append(types.Part.from_text(text=grounding_ref_text))
+                    print(f"[INFO] Attached timestamp grounding part to GenerateContent request: chars={len(grounding_ref_text)}")
                 trailing_text_parts.append(types.Part.from_text(text=padded_prompt))
                 contents = [
                     types.UserContent(
