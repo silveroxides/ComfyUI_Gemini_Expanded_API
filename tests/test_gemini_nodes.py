@@ -1752,9 +1752,10 @@ def test_gemini_safety_override_reached_generate_content(structured_client):
     call = structured_client.calls[0]
     sent_safety = call["config"].safety_settings
     assert sent_safety is not None
-    assert len(sent_safety) == 9
+    assert len(sent_safety) == 5
+    assert all("IMAGE" not in str(s.category) for s in sent_safety)
 
-    harass = next(s for s in sent_safety if "HARASSMENT" in str(s.category) and "IMAGE" not in str(s.category))
+    harass = next(s for s in sent_safety if "HARASSMENT" in str(s.category))
     assert "BLOCK_LOW_AND_ABOVE" in str(harass.threshold)
 
     hate = next(s for s in sent_safety if "HATE_SPEECH" in str(s.category))
@@ -1805,7 +1806,8 @@ def test_gemini_standard_auto_safety_resolution(structured_client):
     call = structured_client.calls[0]
     sent_safety = call["config"].safety_settings
     assert sent_safety is not None
-    assert len(sent_safety) == 9
+    assert len(sent_safety) == 5
+    assert all("IMAGE" not in str(s.category) for s in sent_safety)
     assert all("BLOCK_NONE" in str(s.threshold) for s in sent_safety)
     assert all(s.method is None for s in sent_safety)
 

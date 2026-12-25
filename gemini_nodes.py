@@ -118,10 +118,10 @@ class SSL_GeminiSafetyConfig(IO.ComfyNode):
                 IO.Combo.Input("sexually_explicit", options=cls.THRESHOLDS, default="off", tooltip="Contains references to sexual acts or other lewd content."),
                 IO.Combo.Input("dangerous_content", options=cls.THRESHOLDS, default="off", tooltip="Promotes, facilitates, or encourages harmful acts."),
                 IO.Combo.Input("civic_integrity", options=cls.THRESHOLDS, default="off", tooltip="Content that may mislead or influence elections."),
-                IO.Combo.Input("image_harassment", options=cls.THRESHOLDS, default="off", tooltip="Images depicting harassment."),
-                IO.Combo.Input("image_hate", options=cls.THRESHOLDS, default="off", tooltip="Images depicting hate speech."),
-                IO.Combo.Input("image_sexually_explicit", options=cls.THRESHOLDS, default="off", tooltip="Images containing sexually explicit content."),
-                IO.Combo.Input("image_dangerous_content", options=cls.THRESHOLDS, default="off", tooltip="Images depicting dangerous content."),
+                IO.Combo.Input("image_harassment", options=cls.THRESHOLDS, default="off", tooltip="Images depicting harassment (Enterprise/Vertex AI mode only on GenerateContent; ignored in standard Gemini Developer API mode)."),
+                IO.Combo.Input("image_hate", options=cls.THRESHOLDS, default="off", tooltip="Images depicting hate speech (Enterprise/Vertex AI mode only on GenerateContent; ignored in standard Gemini Developer API mode)."),
+                IO.Combo.Input("image_sexually_explicit", options=cls.THRESHOLDS, default="off", tooltip="Images containing sexually explicit content (Enterprise/Vertex AI mode only on GenerateContent; ignored in standard Gemini Developer API mode)."),
+                IO.Combo.Input("image_dangerous_content", options=cls.THRESHOLDS, default="off", tooltip="Images depicting dangerous content (Enterprise/Vertex AI mode only on GenerateContent; ignored in standard Gemini Developer API mode)."),
                 IO.Combo.Input("jailbreak", options=cls.THRESHOLDS, default="default", tooltip="Prompts designed to bypass safety filters. 'default' keeps filter disabled."),
                 IO.Combo.Input("method", options=["default", "severity", "probability"], default="severity", tooltip="Method for blocking content: severity vs probability score (Enterprise/Vertex AI mode only on GenerateContent; ignored in standard Gemini Developer API mode)."),
             ],
@@ -1526,17 +1526,28 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
         "image_sexually_explicit",
         "image_dangerous_content",
     ]
+    ENTERPRISE_ONLY_HARM_CATEGORIES = frozenset({
+        "HARM_CATEGORY_IMAGE_HARASSMENT",
+        "HARM_CATEGORY_IMAGE_HATE",
+        "HARM_CATEGORY_IMAGE_SEXUALLY_EXPLICIT",
+        "HARM_CATEGORY_IMAGE_DANGEROUS_CONTENT",
+    })
 
     @classmethod
     def _resolve_safety_settings(cls, config: dict[str, Any]) -> list[types.SafetySetting]:
-        """Resolve safety settings while omitting Enterprise-only `method` in standard Gemini Developer API mode."""
+        """Resolve safety settings while omitting Enterprise-only `method` and `HARM_CATEGORY_IMAGE_*` categories in standard Gemini Developer API mode."""
         is_enterprise = bool(config.get("use_vertexai_env", False) or config.get("vertexai_express", False))
         override = config.get("safety_override")
         if override and isinstance(override, list) and override:
             settings = []
             stripped_method = False
+            stripped_image_cats = False
             for entry in override:
                 if isinstance(entry, types.SafetySetting):
+                    cat_val = entry.category.value if hasattr(entry.category, "value") else str(entry.category)
+                    if not is_enterprise and str(cat_val).upper() in cls.ENTERPRISE_ONLY_HARM_CATEGORIES:
+                        stripped_image_cats = True
+                        continue
                     if not is_enterprise and entry.method is not None:
                         stripped_method = True
                         settings.append(types.SafetySetting(category=entry.category, threshold=entry.threshold))
@@ -1546,6 +1557,9 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                     cat_name = entry.get("type") or entry.get("category", "")
                     cat_str = str(cat_name)
                     cat_enum = cat_str if cat_str.startswith("HARM_CATEGORY_") else f"HARM_CATEGORY_{cat_str.upper()}"
+                    if not is_enterprise and cat_enum.upper() in cls.ENTERPRISE_ONLY_HARM_CATEGORIES:
+                        stripped_image_cats = True
+                        continue
                     thresh = entry.get("threshold", "BLOCK_NONE")
                     thresh_enum = str(thresh).upper()
                     method = entry.get("method")
@@ -1559,6 +1573,8 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                         else:
                             stripped_method = True
                     settings.append(types.SafetySetting(**kwargs))
+            if stripped_image_cats:
+                print("[INFO] Ignoring Enterprise/Vertex AI-only HARM_CATEGORY_IMAGE_* safety categories in Gemini Developer API mode.")
             if stripped_method:
                 print("[INFO] Ignoring safety_override 'method' in Gemini Developer API mode (Enterprise/Vertex AI only).")
             if settings:
@@ -1579,6 +1595,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 threshold="BLOCK_NONE",
             )
             for cat in cls.CORE_HARM_CATEGORIES
+            if f"HARM_CATEGORY_{cat.upper()}" not in cls.ENTERPRISE_ONLY_HARM_CATEGORIES
         ]
 
     @classmethod
