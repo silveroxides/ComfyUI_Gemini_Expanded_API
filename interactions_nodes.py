@@ -209,7 +209,7 @@ class SSL_GeminiInteractionsSafetyConfig(IO.ComfyNode):
                 IO.Combo.Input("image_sexually_explicit", options=cls.THRESHOLDS, default="off", tooltip="Images containing sexually explicit content."),
                 IO.Combo.Input("image_dangerous_content", options=cls.THRESHOLDS, default="off", tooltip="Images depicting dangerous content."),
                 IO.Combo.Input("jailbreak", options=cls.THRESHOLDS, default="default", tooltip="Prompts designed to bypass safety filters. 'default' keeps filter disabled."),
-                IO.Combo.Input("method", options=["default", "severity", "probability"], default="severity", tooltip="Method for blocking content: severity vs probability score."),
+                IO.Combo.Input("method", options=["default", "severity", "probability"], default="severity", tooltip="Method for blocking content: severity vs probability score (used in Interactions mode and Enterprise/Vertex AI mode; ignored when routed to GenerateContent in standard Gemini Developer API mode)."),
             ],
             outputs=[
                 cls.GeminiSafetyConfig.Output("safety_config")
@@ -1320,6 +1320,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                     client_key = ("standard", api_key_hash, api_version, proxy_url)
                     if client_key not in cls._client_cache:
                         cls._client_cache[client_key] = genai.Client(
+                            enterprise=False,
                             api_key=api_key,
                             http_options=http_options,
                         )

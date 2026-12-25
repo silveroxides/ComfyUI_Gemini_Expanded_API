@@ -100,7 +100,7 @@ Generated seeds use a dedicated CPU `torch.Generator`, without Python-random/Num
 ### Audio Input Configuration Node
 
 - `format`: Inline audio container format (`mp3`, `flac`, or `wav`).
-- `audio_timestamp`: Enables GenerateContent `audio_timestamp` when set by the user (supported by Gemini on audio-only requests; rejected by Gemini if video is also connected; ignored by Interactions API).
+- `audio_timestamp`: Enables GenerateContent `audio_timestamp` when set by the user (requires Enterprise/Vertex AI mode; skipped in standard Gemini Developer API mode; supported by Gemini on audio-only requests; rejected if video is also connected; ignored by Interactions API).
 - `timestamp_grounding`: Optional sub-second grounding for pure audio (`DynamicCombo`) that dynamically reveals only the settings used by the selected mode:
   - `none` (default): Sends audio without extra timeline text; hides all grounding settings.
   - `dsp_timeline`: Reveals `speech_snr_db`, `speech_merge_gap_ms`, `transient_prominence`, `transient_min_gap_ms`, and `max_events_per_min` (`0` = unlimited).

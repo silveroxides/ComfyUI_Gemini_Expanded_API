@@ -6,6 +6,7 @@ from io import BytesIO
 from types import SimpleNamespace
 
 import google.auth
+import google.genai.models
 import pytest
 import torch
 from PIL import Image
@@ -1747,6 +1748,7 @@ def test_gemini_safety_override_reached_generate_content(structured_client):
     args = _execute_kwargs(config)
     gemini_nodes.SSL_GeminiTextPrompt.execute(**args)
 
+    assert structured_client.clients[0]["enterprise"] is False
     call = structured_client.calls[0]
     sent_safety = call["config"].safety_settings
     assert sent_safety is not None
@@ -1754,11 +1756,32 @@ def test_gemini_safety_override_reached_generate_content(structured_client):
 
     harass = next(s for s in sent_safety if "HARASSMENT" in str(s.category) and "IMAGE" not in str(s.category))
     assert "BLOCK_LOW_AND_ABOVE" in str(harass.threshold)
-    assert "PROBABILITY" in str(harass.method)
 
     hate = next(s for s in sent_safety if "HATE_SPEECH" in str(s.category))
     assert "BLOCK_MEDIUM_AND_ABOVE" in str(hate.threshold)
-    assert "PROBABILITY" in str(hate.method)
+    assert all(s.method is None for s in sent_safety)
+    google.genai.models._GenerateContentConfig_to_mldev(SimpleNamespace(vertexai=False), call["config"])
+
+    ent_config = _config(
+        api_key="test-key",
+        vertexai_express=True,
+        safety_override=custom_safety,
+    )
+    gemini_nodes.SSL_GeminiTextPrompt.execute(**_execute_kwargs(ent_config))
+
+    assert structured_client.clients[-1]["enterprise"] is True
+    ent_call = structured_client.calls[-1]
+    ent_safety = ent_call["config"].safety_settings
+    assert ent_safety is not None
+    assert len(ent_safety) == 9
+
+    ent_harass = next(s for s in ent_safety if "HARASSMENT" in str(s.category) and "IMAGE" not in str(s.category))
+    assert "BLOCK_LOW_AND_ABOVE" in str(ent_harass.threshold)
+    assert "PROBABILITY" in str(ent_harass.method)
+
+    ent_hate = next(s for s in ent_safety if "HATE_SPEECH" in str(s.category))
+    assert "BLOCK_MEDIUM_AND_ABOVE" in str(ent_hate.threshold)
+    assert "PROBABILITY" in str(ent_hate.method)
 
 
 def test_gemini_enterprise_auto_safety_resolution(structured_client):
@@ -2227,7 +2250,21 @@ def test_audio_is_sent_after_video_with_timestamp_and_fingerprinted(structured_c
     parts = sent["contents"][0].parts
     assert [p.inline_data.mime_type for p in parts[:-1]] == ["video/mp4", "audio/mp3", "audio/mp3"]
     assert parts[-1].text == "test prompt"
-    assert sent["config"].audio_timestamp is True
+    assert sent["config"].audio_timestamp is None
+    google.genai.models._GenerateContentConfig_to_mldev(SimpleNamespace(vertexai=False), sent["config"])
+
+    ent_kwargs = _execute_kwargs(_config(api_key="test-key", vertexai_express=True))
+    ent_kwargs.update(
+        model="gemini-3-flash-preview",
+        use_seed=True,
+        seed=7,
+        video=_video_config(b"vid-bytes", fps=2),
+        audio=audio_a,
+    )
+    structured_client.responses.append([("final", "ok-ent")])
+    ent_out = gemini_nodes.SSL_GeminiTextPrompt.execute(**ent_kwargs)
+    assert ent_out[0] == "ok-ent"
+    assert structured_client.calls[-1]["config"].audio_timestamp is True
 
 
 def test_audio_context_cache_key_and_vertex_blob_skip(monkeypatch):

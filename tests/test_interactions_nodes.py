@@ -684,6 +684,7 @@ def test_safety_config_node_and_override(mock_interactions_client):
     output = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args)
 
     assert output[0] == "Unrestricted custom response"
+    assert mock_interactions_client.clients[0]["enterprise"] is False
     call = mock_interactions_client.calls[0]
     assert call["safety_settings"] == custom_safety
 

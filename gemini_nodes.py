@@ -123,7 +123,7 @@ class SSL_GeminiSafetyConfig(IO.ComfyNode):
                 IO.Combo.Input("image_sexually_explicit", options=cls.THRESHOLDS, default="off", tooltip="Images containing sexually explicit content."),
                 IO.Combo.Input("image_dangerous_content", options=cls.THRESHOLDS, default="off", tooltip="Images depicting dangerous content."),
                 IO.Combo.Input("jailbreak", options=cls.THRESHOLDS, default="default", tooltip="Prompts designed to bypass safety filters. 'default' keeps filter disabled."),
-                IO.Combo.Input("method", options=["default", "severity", "probability"], default="severity", tooltip="Method for blocking content: severity vs probability score."),
+                IO.Combo.Input("method", options=["default", "severity", "probability"], default="severity", tooltip="Method for blocking content: severity vs probability score (Enterprise/Vertex AI mode only on GenerateContent; ignored in standard Gemini Developer API mode)."),
             ],
             outputs=[
                 cls.GeminiSafetyConfig.Output("safety_config")
@@ -524,7 +524,7 @@ class SSL_GeminiAudioConfig(IO.ComfyNode):
                 IO.Boolean.Input(
                     "audio_timestamp",
                     default=False,
-                    tooltip="Include GenerateContent audio_timestamp on requests (supported by Gemini on audio-only requests; rejected by Gemini if video is also supplied; ignored by Interactions API).",
+                    tooltip="Include GenerateContent audio_timestamp on requests (requires Enterprise/Vertex AI mode; skipped in standard Gemini Developer API mode; supported on audio-only requests; rejected if video is also supplied; ignored by Interactions API).",
                 ),
                 IO.DynamicCombo.Input(
                     "timestamp_grounding",
@@ -1529,12 +1529,19 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
 
     @classmethod
     def _resolve_safety_settings(cls, config: dict[str, Any]) -> list[types.SafetySetting]:
+        """Resolve safety settings while omitting Enterprise-only `method` in standard Gemini Developer API mode."""
+        is_enterprise = bool(config.get("use_vertexai_env", False) or config.get("vertexai_express", False))
         override = config.get("safety_override")
         if override and isinstance(override, list) and override:
             settings = []
+            stripped_method = False
             for entry in override:
                 if isinstance(entry, types.SafetySetting):
-                    settings.append(entry)
+                    if not is_enterprise and entry.method is not None:
+                        stripped_method = True
+                        settings.append(types.SafetySetting(category=entry.category, threshold=entry.threshold))
+                    else:
+                        settings.append(entry)
                 elif isinstance(entry, dict):
                     cat_name = entry.get("type") or entry.get("category", "")
                     cat_str = str(cat_name)
@@ -1547,12 +1554,16 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                         "threshold": thresh_enum,
                     }
                     if method and method != "default":
-                        kwargs["method"] = str(method).upper()
+                        if is_enterprise:
+                            kwargs["method"] = str(method).upper()
+                        else:
+                            stripped_method = True
                     settings.append(types.SafetySetting(**kwargs))
+            if stripped_method:
+                print("[INFO] Ignoring safety_override 'method' in Gemini Developer API mode (Enterprise/Vertex AI only).")
             if settings:
                 return settings
 
-        is_enterprise = bool(config.get("use_vertexai_env", False) or config.get("vertexai_express", False))
         if is_enterprise:
             return [
                 types.SafetySetting(
@@ -2172,8 +2183,11 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                 output_seed = cache_seed if use_cache and use_seed else seed if use_seed else 0
                 return IO.NodeOutput(f"Error processing input audio: {e}", cls.generate_empty_image(), output_seed, "", "")
 
-        # Respect user's explicit audio_timestamp configuration without silent overrides
-        eff_audio_timestamp = bool(raw_audio_timestamp and audio_items and not is_image_gen)
+        # GenerateContentConfig.audio_timestamp is Enterprise/Vertex AI only in google-genai (_GenerateContentConfig_to_mldev).
+        is_enterprise = bool(config.get("use_vertexai_env", False) or config.get("vertexai_express", False))
+        if raw_audio_timestamp and audio_items and not is_image_gen and not is_enterprise:
+            print("[INFO] Ignoring audio_timestamp in Gemini Developer API mode (Enterprise/Vertex AI only).")
+        eff_audio_timestamp = bool(raw_audio_timestamp and audio_items and not is_image_gen and is_enterprise)
         precomputed_image_hashes = prepared_images["image_hashes"] if prepared_images is not None else None
         fingerprint, cached = cls._compute_fingerprint_and_check_cache(
             config, prompt, system_instruction, model, temperature, top_p, top_k, max_output_tokens,
@@ -2333,6 +2347,7 @@ class SSL_GeminiTextPrompt(IO.ComfyNode):
                     client_key = ("standard", api_key_hash, api_version, proxy_url)
                     if client_key not in cls._client_cache:
                         cls._client_cache[client_key] = genai.Client(
+                            enterprise=False,
                             api_key=api_key,
                             http_options=http_options,
                         )
