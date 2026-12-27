@@ -310,12 +310,18 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
     GEMINI_4_CARBON = "gemini-4-carbon"
     GEMINI_4_CARBON_CYBER_PERMISSIVE = "gemini-4-carbon-cyber-permissive"
     GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
+    GEMINI_4_NEON = "gemini-4-neon"
+    GEMINI_HELIUM = "gemini-helium"
+    GEMINI_NANO_BANANA_3 = "gemini-nano-banana-3"
     ARGON_MODELS = (GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE)
+    XHIGH_THINKING_MODELS = (GEMINI_4_HYDROGEN, GEMINI_4_NEON, GEMINI_HELIUM)
     GEMINI_4_MODELS = (
         *ARGON_MODELS,
         GEMINI_4_CARBON,
         GEMINI_4_CARBON_CYBER_PERMISSIVE,
         GEMINI_4_HYDROGEN,
+        GEMINI_4_NEON,
+        GEMINI_HELIUM,
     )
     VIDEO_MIME_TYPE = "video/mp4"
     VIDEO_INLINE_LIMIT_BYTES = 100 * 1024 * 1024
@@ -338,25 +344,29 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
     THINKING_MODELS = [
         "gemini-2.0-flash-thinking-exp", "gemini-2.0-flash-thinking-exp-01-21", "gemini-2.0-flash-thinking-exp-1219",
         "gemini-2.5-pro", "gemini-2.5-flash",
-        "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
+        "gemini-3-flash-preview", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_NEON, GEMINI_HELIUM, GEMINI_4_FLASH_PREVIEW
     ]
     GEN3_THINKING_MODELS = [
         "gemini-3.1-flash-lite", "gemini-3.1-pro-preview",
-        "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_FLASH_PREVIEW
+        "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH, GEMINI_4_ARGON, GEMINI_4_ARGON_CYBER_PERMISSIVE, GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN, GEMINI_4_NEON, GEMINI_HELIUM, GEMINI_4_FLASH_PREVIEW
     ]
     IMAGE_MODELS = [
         "gemini-2.5-flash-image",
         "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image",
         "gemini-3-pro-image-preview", "gemini-3-pro-image",
+        GEMINI_NANO_BANANA_3,
     ]
     IMAGE_SIZE_BY_SELECTABLE_MODEL = {
         "gemini-3.1-flash-image": ("512", "1K", "2K", "4K"),
         "gemini-3.1-flash-lite-image": ("1K",),
         "gemini-3-pro-image": ("1K", "2K", "4K"),
+        GEMINI_NANO_BANANA_3: ("1K", "2K", "4K", "8K"),
     }
     MEDIA_RES_MODELS = [
         "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-3.1-pro-preview",
-        "gemini-3.5-flash"
+        "gemini-3.5-flash", "gemini-3.6-flash", GEMINI_3_7_FLASH, GEMINI_3_8_FLASH,
+        GEMINI_4_CARBON, GEMINI_4_CARBON_CYBER_PERMISSIVE, GEMINI_4_HYDROGEN,
+        GEMINI_4_NEON, GEMINI_HELIUM, GEMINI_4_FLASH_PREVIEW,
     ]
 
     @classmethod
@@ -376,7 +386,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 cls.GemConfig.Input("config"),
                 IO.String.Input("prompt", multiline=True),
                 IO.String.Input("system_instruction", default="You are a helpful AI assistant.", multiline=True),
-                IO.Combo.Input("model", options=["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", cls.GEMINI_3_7_FLASH, cls.GEMINI_3_8_FLASH, cls.GEMINI_4_ARGON, cls.GEMINI_4_ARGON_CYBER_PERMISSIVE, cls.GEMINI_4_CARBON, cls.GEMINI_4_CARBON_CYBER_PERMISSIVE, cls.GEMINI_4_HYDROGEN, "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"], default="gemini-2.5-flash"),
+                IO.Combo.Input("model", options=[cls.GEMINI_HELIUM, cls.GEMINI_4_CARBON, cls.GEMINI_4_CARBON_CYBER_PERMISSIVE, cls.GEMINI_4_NEON, cls.GEMINI_4_HYDROGEN, cls.GEMINI_3_8_FLASH, cls.GEMINI_3_7_FLASH, "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", cls.GEMINI_NANO_BANANA_3, "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image"], default=cls.GEMINI_HELIUM),
                 IO.Float.Input("temperature", default=1.0, min=0.0, max=1.0, step=0.01, tooltip="Ignored in Interactions API"),
                 IO.Float.Input("top_p", default=0.95, min=0.0, max=1.0, step=0.01, tooltip="Ignored in Interactions API"),
                 IO.Int.Input("top_k", default=40, min=1, max=100, step=1, tooltip="Ignored in Interactions API"),
@@ -397,12 +407,12 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 IO.Int.Input("seed", default=0, min=0, max=2147483647),
                 IO.Int.Input("timeout", default=30, min=15, max=1200, step=15),
                 IO.Boolean.Input("include_thoughts", default=False),
-                IO.Combo.Input("thinking_level", options=["None", "minimal", "low", "medium", "high", "xhigh"], default="low", tooltip="Thinking level for reasoning models. 'xhigh' is supported only by Gemini 4 Hydrogen."),
+                IO.Combo.Input("thinking_level", options=["None", "minimal", "low", "medium", "high", "xhigh"], default="low", tooltip="Thinking level for reasoning models. 'xhigh' is supported by Gemini 4 Hydrogen, Gemini 4 Neon, and Gemini Helium; 'minimal' is supported by Gemini Helium and Gen 3 Flash/Lite models."),
                 IO.Combo.Input("media_resolution", options=["unspecified", "low", "medium", "high", "ultra_high"], default="unspecified", tooltip="Set input media resolution for image, video and pdf."),
                 IO.String.Input("retry_pattern", default="(PROHIBITED_CONTENT|UNAVAILABLE|request/processing|RESOURCE_EXHAUSTED)", optional=True, multiline=False, tooltip="Regex pattern to match in response text. If matched, retry with new seed. Leave empty to disable."),
                 IO.Int.Input("max_retries", default=3, min=0, max=10, step=1, tooltip="Maximum number of retry attempts when pattern matches. 0 disables retry."),
                 IO.String.Input("timeout_fallback_text", default="", optional=True, multiline=True, tooltip="Text returned when the Gemini request times out. Leave empty to return the standard timeout message."),
-                IO.Combo.Input("image_size", options=["None", "512", "1K", "2K", "4K"], default="None", optional=True, tooltip="Generated image resolution. Gemini 3.1 Flash Lite Image supports only 1K; 512 is supported only by Gemini 3.1 Flash Image."),
+                IO.Combo.Input("image_size", options=["None", "512", "1K", "2K", "4K", "8K"], default="None", optional=True, tooltip="Generated image resolution. Gemini 3.1 Flash Lite Image supports only 1K; 512 is supported only by Gemini 3.1 Flash Image; 8K is supported only by Gemini Nano Banana 3."),
                 IO.Combo.Input("store", options=["new", "previous", "manual", "custom", "disabled"], default="new", optional=True, tooltip="Session mode: 'new' starts a fresh interaction; 'previous' continues the last stored interaction; 'manual' continues from previous_interaction_id; 'custom' binds a named string to an interaction ID (auto-creates on first use and continues thereafter); 'disabled' does not store or continue."),
                 IO.String.Input("previous_interaction_id", default="", optional=True, multiline=False, tooltip="ID of previous interaction to continue when store is 'manual', or custom session name when store is 'custom'."),
                 IO.Combo.Input("engine", options=["interactions", "generate_content"], default="interactions", optional=True, tooltip="Execution engine: 'interactions' uses Gemini Interactions API (session-aware); 'generate_content' routes to standard GenerateContent API (ideal for large-scale captioning, custom schemas, and batch images)."),
@@ -585,15 +595,17 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             if model_name in (
                 cls.GEMINI_4_ARGON_CYBER_PERMISSIVE,
                 cls.GEMINI_4_CARBON_CYBER_PERMISSIVE,
-                cls.GEMINI_4_HYDROGEN,
+                *cls.XHIGH_THINKING_MODELS,
             ):
                 return "high"
             return "medium"
         if thinking_level == "minimal":
+            if model_name == cls.GEMINI_HELIUM:
+                return "minimal"
             if model_name in (cls.GEMINI_3_8_FLASH, *cls.GEMINI_4_MODELS):
                 allowed = (
                     "low, medium, high, or xhigh"
-                    if model_name == cls.GEMINI_4_HYDROGEN
+                    if model_name in cls.XHIGH_THINKING_MODELS
                     else "low, medium, or high"
                 )
                 raise ValueError(
@@ -605,7 +617,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             )
             return "low"
         if thinking_level == "xhigh":
-            if model_name != cls.GEMINI_4_HYDROGEN:
+            if model_name not in cls.XHIGH_THINKING_MODELS:
                 raise ValueError(
                     f"{model_name or 'This model'} does not support xhigh thinking_level."
                 )
@@ -652,6 +664,18 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             adapted["api_version"] = cls._normalize_api_version(adapted.get("api_version"), is_vertex)
             return adapted
         return config
+
+    @classmethod
+    def _adapt_media_resolution_for_generate_content(cls, media_resolution: Any) -> Any:
+        if isinstance(media_resolution, list):
+            return [cls._adapt_media_resolution_for_generate_content(item) for item in media_resolution]
+        if media_resolution is not None and str(media_resolution).strip().lower() == "ultra_high":
+            print(
+                "[WARNING] GenerateContent API does not support media_resolution='ultra_high'; "
+                "clamping to 'high'."
+            )
+            return "high"
+        return media_resolution
 
     @classmethod
     def _resolve_safety_settings(cls, config: dict[str, Any]):
@@ -1008,7 +1032,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 timeout=timeout,
                 include_thoughts=include_thoughts,
                 thinking_level=thinking_level,
-                media_resolution=media_resolution,
+                media_resolution=cls._adapt_media_resolution_for_generate_content(media_resolution),
                 retry_pattern=retry_pattern,
                 max_retries=max_retries,
                 timeout_fallback_text=timeout_fallback_text,
@@ -1807,7 +1831,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             return val if val is not None else default
 
         engine_val = str(_unwrap_scalar(engine, "interactions") or "interactions").lower()
-        model_val = _unwrap_scalar(model, "gemini-2.5-flash")
+        model_val = _unwrap_scalar(model, cls.GEMINI_HELIUM)
 
         # Top-level routing to GenerateContent engine
         if engine_val == "generate_content" or model_val in cls.IMAGE_MODELS:
@@ -1834,7 +1858,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
                 timeout=timeout,
                 include_thoughts=include_thoughts,
                 thinking_level=thinking_level,
-                media_resolution=media_resolution,
+                media_resolution=cls._adapt_media_resolution_for_generate_content(media_resolution),
                 retry_pattern=retry_pattern,
                 max_retries=max_retries,
                 timeout_fallback_text=timeout_fallback_text,
@@ -1971,7 +1995,7 @@ class SSL_GeminiInteractionsTextPrompt(IO.ComfyNode):
             return val if val is not None else default
 
         config_val = _unwrap_scalar(config, {})
-        model_val = _unwrap_scalar(model, "gemini-2.5-flash")
+        model_val = _unwrap_scalar(model, cls.GEMINI_HELIUM)
         temp_val = float(_unwrap_scalar(temperature, 1.0))
         top_p_val = float(_unwrap_scalar(top_p, 0.95))
         top_k_val = int(_unwrap_scalar(top_k, 40))

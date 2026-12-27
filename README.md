@@ -1,13 +1,13 @@
 # ComfyUI Gemini Expanded API Node
 
-This is a Google Gemini API integration node for ComfyUI, supporting text generation and image generation functions. With this node, you can directly use Google's Gemini 2.0 series models in your ComfyUI workflow.
+This is a Google Gemini API integration node for ComfyUI, supporting text generation and image generation functions. With this node, you can directly use Google's current Gemini models—including Gemini Helium, Gemini 4, Gemini 3.x, and Nano Banana image models—in your ComfyUI workflow.
 Special Note: Regarding the error [ERROR]API call error: 'NoneType' object has no attribute 'parts', it means that the image or prompt you uploaded violates the "Generative AI Prohibited Use Policy". Please test with general scene or product images first to ensure compliance.
 
 ## Updates
 2024.3.19: Updated to support multi-image processing.
 ## Features
 
-- Supports Gemini 2.x and 3.x series models
+- Supports Gemini Helium, Gemini 4, Gemini 3.x, and Nano Banana image models
 - Supports text-to-text generation
 - Supports image-to-text generation (image understanding)
 - Supports text-to-image generation (Note: this functionality is implemented in separate .py files, not directly within this node.)
@@ -144,7 +144,7 @@ For development tests, run `npm ci` once to install the test-only DOM library, t
 
 - `config`: API key configuration
 - `prompt`: Prompt text
-- `model`: Select model (gemini-2.0-flash, gemini-2.0-flash-exp, gemini-2.0-pro)
+- `model`: Select model (default `gemini-helium`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-nano-banana-3`, `gemini-3.1-flash-image`, `gemini-3-pro-image`)
 - `temperature`: Generation temperature (0.0-1.0), controls the randomness and creativity of the output.
 - `top_p`: Nucleus sampling parameter (0.0-1.0)
 - `top_k`: Number of candidate tokens to consider (1-100). Higher values mean more diversity.
@@ -182,7 +182,7 @@ The first three output positions remain unchanged. Errors and timeout fallbacks 
 - Using this node requires a stable network connection or effective proxy settings.
 - API requests may be affected by Google server load.
 - Large requests may require longer processing times.
-- The image generation feature requires a model that explicitly supports it (e.g., `gemini-2.0-flash-exp`).
+- The image generation feature requires a model that explicitly supports it (e.g., `gemini-nano-banana-3` with up to `8K` resolution, `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, or `gemini-3-pro-image`).
 
 ## Troubleshooting
 

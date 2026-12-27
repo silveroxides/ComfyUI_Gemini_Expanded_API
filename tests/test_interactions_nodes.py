@@ -162,8 +162,19 @@ def test_interactions_define_schema():
     assert engine_input.default == "interactions"
 
     model_input = next(i for i in schema.inputs if i.id == "model")
-    assert "gemini-4-argon" in model_input.options
-    assert "gemini-4-argon-cyber-permissive" in model_input.options
+    assert model_input.default == "gemini-helium"
+    for present_model in ("gemini-helium", "gemini-4-neon", "gemini-nano-banana-3"):
+        assert present_model in model_input.options
+    for removed_model in (
+        "gemini-4-argon",
+        "gemini-4-argon-cyber-permissive",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+    ):
+        assert removed_model not in model_input.options
+
+    image_size_input = next(i for i in schema.inputs if i.id == "image_size")
+    assert "8K" in image_size_input.options
 
     store_input = next(i for i in schema.inputs if i.id == "store")
     assert store_input.options == ["new", "previous", "manual", "custom", "disabled"]
@@ -944,6 +955,20 @@ def test_interactions_gemini_4_carbon_and_hydrogen_schema_and_limits():
         assert model_id in interactions_nodes.SSL_GeminiInteractionsTextPrompt.THINKING_MODELS
         assert model_id in interactions_nodes.SSL_GeminiInteractionsTextPrompt.GEN3_THINKING_MODELS
 
+    for model_id in ("gemini-4-neon", "gemini-helium"):
+        assert model_id in inputs["model"].options
+        assert model_id in interactions_nodes.SSL_GeminiInteractionsTextPrompt.THINKING_MODELS
+        assert model_id in interactions_nodes.SSL_GeminiInteractionsTextPrompt.GEN3_THINKING_MODELS
+        assert model_id in interactions_nodes.SSL_GeminiInteractionsTextPrompt.MEDIA_RES_MODELS
+        assert model_id in interactions_nodes.SSL_GeminiInteractionsTextPrompt.GEMINI_4_MODELS
+
+    assert "gemini-nano-banana-3" in interactions_nodes.SSL_GeminiInteractionsTextPrompt.IMAGE_MODELS
+    assert (
+        interactions_nodes.SSL_GeminiInteractionsTextPrompt.IMAGE_SIZE_BY_SELECTABLE_MODEL["gemini-nano-banana-3"]
+        == ("1K", "2K", "4K", "8K")
+    )
+    assert "8K" in inputs["image_size"].options
+
     assert "xhigh" in inputs["thinking_level"].options
     assert inputs["max_output_tokens"].max == 1048576
     assert inputs["timeout"].max == 1200
@@ -955,6 +980,11 @@ def test_interactions_gemini_4_carbon_and_hydrogen_thinking(mock_interactions_cl
         {"text": "carbon cyber", "thoughts": "t2", "id": "int_c2"},
         {"text": "hydrogen", "thoughts": "t3", "id": "int_h1"},
         {"text": "hydrogen xhigh", "thoughts": "t4", "id": "int_h2"},
+        {"text": "neon", "thoughts": "t5", "id": "int_n1"},
+        {"text": "neon xhigh", "thoughts": "t6", "id": "int_n2"},
+        {"text": "helium", "thoughts": "t7", "id": "int_he1"},
+        {"text": "helium minimal", "thoughts": "t8", "id": "int_he2"},
+        {"text": "helium xhigh", "thoughts": "t9", "id": "int_he3"},
     ]
 
     for idx, (model_id, selected, expected) in enumerate([
@@ -962,6 +992,11 @@ def test_interactions_gemini_4_carbon_and_hydrogen_thinking(mock_interactions_cl
         ("gemini-4-carbon-cyber-permissive", "None", "high"),
         ("gemini-4-hydrogen", "None", "high"),
         ("gemini-4-hydrogen", "xhigh", "xhigh"),
+        ("gemini-4-neon", "None", "high"),
+        ("gemini-4-neon", "xhigh", "xhigh"),
+        ("gemini-helium", "None", "high"),
+        ("gemini-helium", "minimal", "minimal"),
+        ("gemini-helium", "xhigh", "xhigh"),
     ]):
         args = _execute_kwargs(
             model=model_id,
@@ -985,6 +1020,7 @@ def test_interactions_gemini_4_carbon_and_hydrogen_thinking(mock_interactions_cl
         ("gemini-4-carbon", "minimal"),
         ("gemini-4-carbon-cyber-permissive", "minimal"),
         ("gemini-4-hydrogen", "minimal"),
+        ("gemini-4-neon", "minimal"),
         ("gemini-4-carbon", "xhigh"),
         ("gemini-4-carbon-cyber-permissive", "xhigh"),
         ("gemini-4-argon", "xhigh"),
@@ -1146,6 +1182,35 @@ def test_interactions_engine_generate_content_rerouting(mock_interactions_client
     )
     interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args_vertex)
     assert forwarded[2]["config"]["api_version"] == "v1beta1"
+
+    # 4. media_resolution="ultra_high" is clamped to "high" and Interactions-only kwargs are stripped
+    args_ultra = _execute_kwargs(
+        prompt="ultra res caption",
+        model="gemini-helium",
+        engine="generate_content",
+        media_resolution="ultra_high",
+        store="disabled",
+    )
+    interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args_ultra)
+    assert forwarded[3]["media_resolution"] == "high"
+    assert forwarded[3]["chain_list_turns"] is False
+    for stripped_key in ("store", "previous_interaction_id", "engine", "response_format"):
+        assert stripped_key not in forwarded[3]
+
+    # 5. Image generation model gemini-nano-banana-3 routes to GenerateContent even when engine="interactions"
+    args_nb3 = _execute_kwargs(
+        prompt="draw a banana",
+        model="gemini-nano-banana-3",
+        engine="interactions",
+        image_size="8K",
+    )
+    output_nb3 = interactions_nodes.SSL_GeminiInteractionsTextPrompt.execute(**args_nb3)
+    assert output_nb3[0] == "single resp"
+    assert output_nb3[5] == ""
+    assert len(forwarded) == 5
+    assert forwarded[4]["model"] == "gemini-nano-banana-3"
+    assert forwarded[4]["image_size"] == "8K"
+    assert len(mock_interactions_client.calls) == 0
 
 
 def test_interactions_audio_list_input_batches_turns_one_clip_per_turn(mock_interactions_client):

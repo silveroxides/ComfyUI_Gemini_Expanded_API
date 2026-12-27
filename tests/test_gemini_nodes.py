@@ -1286,25 +1286,40 @@ def test_confirmed_current_models_are_visible_without_deprecated_image_aliases()
     aspect_ratio = next(input_ for input_ in schema.inputs if input_.id == "aspect_ratio")
     image_size = next(input_ for input_ in schema.inputs if input_.id == "image_size")
 
+    assert model_input.default == "gemini-helium"
     for model in (
-        "gemini-4-argon",
-        "gemini-4-argon-cyber-permissive",
-        "gemini-3.7-flash",
+        "gemini-helium",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-carbon-cyber-permissive",
+        "gemini-4-hydrogen",
         "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.6-flash",
         "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-nano-banana-3",
         "gemini-3.1-flash-image",
         "gemini-3.1-flash-lite-image",
         "gemini-3-pro-image",
     ):
         assert model in model_input.options
 
-    assert "gemini-2.5-flash-image-preview" not in model_input.options
-    assert "nano-banana-pro-preview" not in model_input.options
+    for deprecated in (
+        "gemini-2.0-flash",
+        "gemini-2.5-flash",
+        "gemini-4-argon",
+        "gemini-4-argon-cyber-permissive",
+        "gemini-2.5-flash-image-preview",
+        "nano-banana-pro-preview",
+    ):
+        assert deprecated not in model_input.options
     assert input_ids[input_ids.index("include_images") + 1] == "aspect_ratio"
     assert aspect_ratio.options == ["None", "1:1", "9:16", "16:9", "3:4", "4:3", "3:2", "2:3", "5:4", "4:5", "21:9"]
     assert aspect_ratio.default == "None"
     assert input_ids[input_ids.index("timeout_fallback_text") + 1] == "image_size"
-    assert image_size.options == ["None", "512", "1K", "2K", "4K"]
+    assert image_size.options == ["None", "512", "1K", "2K", "4K", "8K"]
     assert image_size.default == "None"
 
 
@@ -1351,9 +1366,16 @@ def test_image_config_preserves_concrete_aspect_ratio():
     assert config.image_config.aspect_ratio == "16:9"
 
 
-def test_image_config_preserves_requested_image_size():
+@pytest.mark.parametrize(
+    ("model", "image_size"),
+    [
+        ("gemini-3.1-flash-image", "2K"),
+        ("gemini-nano-banana-3", "8K"),
+    ],
+)
+def test_image_config_preserves_requested_image_size(model, image_size):
     config = gemini_nodes.SSL_GeminiTextPrompt._build_generate_content_config(
-        model="gemini-3.1-flash-image",
+        model=model,
         temperature=1.0,
         top_p=0.95,
         top_k=40,
@@ -1367,11 +1389,11 @@ def test_image_config_preserves_requested_image_size():
         thinking_budget=0,
         include_thoughts=False,
         media_resolution="unspecified",
-        image_size="2K",
+        image_size=image_size,
     )
 
     assert config.image_config.aspect_ratio is None
-    assert config.image_config.image_size == "2K"
+    assert config.image_config.image_size == image_size
 
 
 @pytest.mark.parametrize(
@@ -1379,6 +1401,9 @@ def test_image_config_preserves_requested_image_size():
     [
         ("gemini-3.1-flash-lite-image", "2K", "1K"),
         ("gemini-3-pro-image", "512", "1K, 2K, 4K"),
+        ("gemini-3-pro-image", "8K", "1K, 2K, 4K"),
+        ("gemini-3.1-flash-image", "8K", "512, 1K, 2K, 4K"),
+        ("gemini-nano-banana-3", "512", "1K, 2K, 4K, 8K"),
     ],
 )
 def test_image_config_rejects_unsupported_image_size(model, image_size, allowed):
@@ -1762,6 +1787,22 @@ def test_gemini_safety_override_reached_generate_content(structured_client):
     assert "BLOCK_MEDIUM_AND_ABOVE" in str(hate.threshold)
     assert all(s.method is None for s in sent_safety)
     google.genai.models._GenerateContentConfig_to_mldev(SimpleNamespace(vertexai=False), call["config"])
+    xhigh_payload = google.genai.models._GenerateContentConfig_to_mldev(
+        SimpleNamespace(vertexai=False),
+        google.genai.types.GenerateContentConfig(
+            thinking_config=google.genai.types.ThinkingConfig(thinking_level="xhigh")
+        ),
+    )
+    thinking_cfg = xhigh_payload["thinkingConfig"]
+    thinking_lvl = thinking_cfg["thinkingLevel"] if isinstance(thinking_cfg, dict) else thinking_cfg.thinking_level
+    assert str(getattr(thinking_lvl, "value", thinking_lvl)).upper() == "XHIGH"
+    size_8k_payload = google.genai.models._GenerateContentConfig_to_mldev(
+        SimpleNamespace(vertexai=False),
+        google.genai.types.GenerateContentConfig(image_config=google.genai.types.ImageConfig(image_size="8K")),
+    )
+    image_cfg = size_8k_payload["imageConfig"]
+    image_sz = image_cfg["imageSize"] if isinstance(image_cfg, dict) else image_cfg.image_size
+    assert image_sz == "8K"
 
     ent_config = _config(
         api_key="test-key",
@@ -1931,6 +1972,8 @@ def test_gemini_4_carbon_and_hydrogen_schema_and_limits():
     inputs = {inp.id: inp for inp in schema.inputs}
 
     for model_id in (
+        "gemini-helium",
+        "gemini-4-neon",
         "gemini-4-carbon",
         "gemini-4-carbon-cyber-permissive",
         "gemini-4-hydrogen",
@@ -1939,8 +1982,18 @@ def test_gemini_4_carbon_and_hydrogen_schema_and_limits():
         assert model_id in gemini_nodes.SSL_GeminiTextPrompt.THINKING_MODELS
         assert model_id in gemini_nodes.SSL_GeminiTextPrompt.GEN3_THINKING_MODELS
         assert model_id in gemini_nodes.SSL_GeminiTextPrompt.MEDIA_RES_MODELS
+        assert model_id in gemini_nodes.SSL_GeminiTextPrompt.GEMINI_4_MODELS
 
+    assert "gemini-nano-banana-3" in gemini_nodes.SSL_GeminiTextPrompt.IMAGE_MODELS
+    assert gemini_nodes.SSL_GeminiTextPrompt.IMAGE_SIZE_BY_SELECTABLE_MODEL["gemini-nano-banana-3"] == (
+        "1K",
+        "2K",
+        "4K",
+        "8K",
+    )
+    assert "minimal" in inputs["thinking_level"].options
     assert "xhigh" in inputs["thinking_level"].options
+    assert "8K" in inputs["image_size"].options
     assert inputs["max_output_tokens"].max == 1048576
     assert inputs["timeout"].max == 1200
 
@@ -1948,10 +2001,15 @@ def test_gemini_4_carbon_and_hydrogen_schema_and_limits():
 @pytest.mark.parametrize(
     ("model_id", "selected", "expected"),
     [
+        ("gemini-helium", "None", "HIGH"),
+        ("gemini-helium", "minimal", "MINIMAL"),
+        ("gemini-helium", "xhigh", "XHIGH"),
+        ("gemini-4-neon", "None", "HIGH"),
+        ("gemini-4-neon", "xhigh", "XHIGH"),
         ("gemini-4-carbon", "None", "MEDIUM"),
         ("gemini-4-carbon-cyber-permissive", "None", "HIGH"),
         ("gemini-4-hydrogen", "None", "HIGH"),
-        ("gemini-4-hydrogen", "xhigh", "xhigh"),
+        ("gemini-4-hydrogen", "xhigh", "XHIGH"),
         ("gemini-4-hydrogen", "low", "LOW"),
     ],
 )
@@ -1973,7 +2031,7 @@ def test_gemini_4_carbon_and_hydrogen_thinking_config(model_id, selected, expect
         media_resolution="unspecified",
     )
 
-    assert config.thinking_config.thinking_level.value == expected
+    assert config.thinking_config.thinking_level.value.upper() == expected
     assert config.thinking_config.thinking_budget is None
     assert config.max_output_tokens == 131072
     assert config.temperature is None
@@ -1984,6 +2042,7 @@ def test_gemini_4_carbon_and_hydrogen_thinking_config(model_id, selected, expect
 @pytest.mark.parametrize(
     ("model_id", "bad_level"),
     [
+        ("gemini-4-neon", "minimal"),
         ("gemini-4-carbon", "minimal"),
         ("gemini-4-carbon-cyber-permissive", "minimal"),
         ("gemini-4-hydrogen", "minimal"),
